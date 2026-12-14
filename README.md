@@ -70,4 +70,5 @@ All offsets below are in PC (`SAVEDATA.BIN`) space. Decrypted PS4 `APP.BIN` file
 
 ## Credits
 
-Based on the original save editor from **[alfizari/Nioh-2-Save-Editor: Save editor for PC and PS4](https://github.com/alfizari/Nioh-2-Save-Editor)**, from which logic was adapted.
+- **[alfizari/Nioh-2-Save-Editor: Save editor for PC and PS4](https://github.com/alfizari/Nioh-2-Save-Editor)** — Original save editor from which logic was adapted.
+- **[Nioh 2 Item List Google Sheet](https://docs.google.com/spreadsheets/d/1FWRe5tWXELL5C5rgvbfOC3sabHFFQ7Fy_q1jic_QEX4/edit?gid=70779755#gid=70779755)** — Reference for the item and special effect ID sheet.
