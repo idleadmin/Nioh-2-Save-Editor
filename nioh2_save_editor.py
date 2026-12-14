@@ -450,6 +450,7 @@ class ItemTableTab(ttk.Frame):
 
         self.rows: list[dict[str, Any]] = []
         self.selected_slot: int | None = None
+        self.checked_slots: set[int] = set()
         self.filter_var = tk.StringVar()
         self.count_var = tk.StringVar(value="0 items")
 
@@ -474,6 +475,12 @@ class ItemTableTab(ttk.Frame):
             style="Accent.TButton",
             command=self._max_all,
         ).pack(side="right")
+        ttk.Button(
+            bar,
+            text="Max Selected (9999)",
+            style="Success.TButton",
+            command=self._max_selected,
+        ).pack(side="right", padx=(0, 8))
 
         # Main split pane
         body = ttk.Frame(self, style="Bg.TFrame")
@@ -488,25 +495,34 @@ class ItemTableTab(ttk.Frame):
         left_card.rowconfigure(0, weight=1)
         left_card.columnconfigure(0, weight=1)
 
-        cols = ("slot", "id", "name", "type", "quantity")
-        self.tree = ttk.Treeview(left_card, columns=cols, show="headings", style="Modern.Treeview")
+        cols = ("check", "slot", "id", "name", "type", "quantity")
+        self.tree = ttk.Treeview(
+            left_card,
+            columns=cols,
+            show="headings",
+            selectmode="extended",
+            style="Modern.Treeview",
+        )
+        self.tree.heading("check", text="☐")
         self.tree.heading("slot", text="Slot")
         self.tree.heading("id", text="ID")
         self.tree.heading("name", text="Item Name")
         self.tree.heading("type", text="Category")
         self.tree.heading("quantity", text="Quantity")
 
-        self.tree.column("slot", width=60, anchor="center", stretch=False)
-        self.tree.column("id", width=75, anchor="center", stretch=False)
-        self.tree.column("name", width=250, anchor="w")
-        self.tree.column("type", width=150, anchor="w")
-        self.tree.column("quantity", width=95, anchor="e", stretch=False)
+        self.tree.column("check", width=36, anchor="center", stretch=False)
+        self.tree.column("slot", width=55, anchor="center", stretch=False)
+        self.tree.column("id", width=70, anchor="center", stretch=False)
+        self.tree.column("name", width=240, anchor="w")
+        self.tree.column("type", width=145, anchor="w")
+        self.tree.column("quantity", width=90, anchor="e", stretch=False)
 
         vsb = ttk.Scrollbar(left_card, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=vsb.set)
         self.tree.grid(row=0, column=0, sticky="nsew")
         vsb.grid(row=0, column=1, sticky="ns")
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        self.tree.bind("<Button-1>", self._on_tree_click)
 
         # Right: Editor card
         right_card = ttk.Frame(body, style="Card.TFrame", padding=16)
@@ -578,10 +594,11 @@ class ItemTableTab(ttk.Frame):
     def reload(self) -> None:
         self.rows = self.app.doc.parse_item_table(self.start_offset, self.slot_size, self.slot_count)
         self.selected_slot = None
+        self.checked_slots.clear()
         self.slot_var.set("")
         self.id_var.set("")
         self.qty_var.set("")
-        self.sel_info_var.set("Select an item on the left to edit.")
+        self.sel_info_var.set("Select an item on the left to edit, or tick checkboxes to batch-edit.")
         self.refresh_tree()
 
     def refresh_tree(self) -> None:
@@ -596,14 +613,62 @@ class ItemTableTab(ttk.Frame):
             hex_id, name, cat = self.app.doc.lookup_item(row["item_id_1"])
             if q and q not in name.lower() and q not in hex_id.lower() and q not in cat.lower():
                 continue
+            chk = "☑" if row["slot"] in self.checked_slots else "☐"
             self.tree.insert(
                 "",
                 "end",
                 iid=str(row["slot"]),
-                values=(row["slot"], hex_id, name, cat, row["quantity"]),
+                values=(chk, row["slot"], hex_id, name, cat, row["quantity"]),
             )
             shown += 1
-        self.count_var.set(f"{shown} shown / {total_known} items ({self.slot_count} slots)")
+        self._update_count_badge(shown, total_known)
+
+    def _update_count_badge(self, shown: int | None = None, total_known: int | None = None) -> None:
+        if shown is None:
+            shown = len(self.tree.get_children())
+        if total_known is None:
+            total_known = sum(1 for r in self.rows if self.app.doc.is_known_item(r["item_id_1"]))
+        checked = len(self.checked_slots)
+        chk_part = f"  •  {checked} checked" if checked else ""
+        self.count_var.set(f"{shown} shown / {total_known} items ({self.slot_count} slots){chk_part}")
+        visible_ids = self.tree.get_children()
+        all_checked = bool(visible_ids) and all(int(i) in self.checked_slots for i in visible_ids)
+        self.tree.heading("check", text="☑" if all_checked else "☐")
+
+    def _on_tree_click(self, event: tk.Event) -> str | None:
+        # Let Ctrl+Click / Shift+Click pass through to Treeview's native multi-select
+        if event.state & 0x5:
+            return None
+        region = self.tree.identify_region(event.x, event.y)
+        col = self.tree.identify_column(event.x)
+        if region == "heading" and col == "#1":
+            visible_ids = self.tree.get_children()
+            if not visible_ids:
+                return "break"
+            all_checked = all(int(i) in self.checked_slots for i in visible_ids)
+            for iid in visible_ids:
+                slot = int(iid)
+                if all_checked:
+                    self.checked_slots.discard(slot)
+                    self.tree.set(iid, "check", "☐")
+                else:
+                    self.checked_slots.add(slot)
+                    self.tree.set(iid, "check", "☑")
+            self._update_count_badge()
+            return "break"
+        if region == "cell" and col == "#1":
+            iid = self.tree.identify_row(event.y)
+            if iid:
+                slot = int(iid)
+                if slot in self.checked_slots:
+                    self.checked_slots.remove(slot)
+                    self.tree.set(iid, "check", "☐")
+                else:
+                    self.checked_slots.add(slot)
+                    self.tree.set(iid, "check", "☑")
+                self._update_count_badge()
+            return "break"
+        return None
 
     def _clear_filter(self) -> None:
         self.filter_var.set("")
@@ -620,7 +685,12 @@ class ItemTableTab(ttk.Frame):
         self.slot_var.set(str(slot))
         self.id_var.set(hex_id)
         self.qty_var.set(str(row["quantity"]))
-        self.sel_info_var.set(f"{name}  [{cat}]  (File offset: {row['offset'] - PS4_PADDING:#x})")
+        if len(sel) > 1:
+            self.sel_info_var.set(
+                f"{len(sel)} items selected  •  Click 'Max Selected (9999)' or 'Delete Item' to apply to all."
+            )
+        else:
+            self.sel_info_var.set(f"{name}  [{cat}]  (File offset: {row['offset'] - PS4_PADDING:#x})")
 
     def _apply_edit(self) -> None:
         if self.selected_slot is None:
@@ -643,19 +713,65 @@ class ItemTableTab(ttk.Frame):
             self.tree.selection_set(str(self.selected_slot))
         self.app.update_status(f"Updated {self.title_name} slot {self.selected_slot} (remember to Save).")
 
+    def _target_slots(self) -> list[int]:
+        """Return target slots from checkboxes and/or highlighted multi-selection."""
+        sel = [int(s) for s in self.tree.selection()]
+        if len(sel) > 1:
+            return sorted(self.checked_slots.union(sel))
+        if self.checked_slots:
+            return sorted(self.checked_slots)
+        return sel
+
     def _delete_selected(self) -> None:
-        if self.selected_slot is None:
-            messagebox.showwarning("No Selection", "Select an item first.")
+        slots = self._target_slots()
+        if not slots:
+            messagebox.showwarning("No Selection", "Tick checkboxes or select one or more items first.")
             return
-        if not messagebox.askyesno("Confirm Delete", f"Clear {self.title_name} slot {self.selected_slot}?"):
+        prompt = (
+            f"Clear {len(slots)} selected items in {self.title_name}?"
+            if len(slots) > 1
+            else f"Clear {self.title_name} slot {slots[0]}?"
+        )
+        if not messagebox.askyesno("Confirm Delete", prompt):
             return
-        self.app.doc.clear_item_slot(self.start_offset, self.slot_size, self.selected_slot)
-        self.rows[self.selected_slot]["item_id_1"] = 0
-        self.rows[self.selected_slot]["item_id_2"] = 0
-        self.rows[self.selected_slot]["quantity"] = 0
+        for slot in slots:
+            self.app.doc.clear_item_slot(self.start_offset, self.slot_size, slot)
+            self.rows[slot]["item_id_1"] = 0
+            self.rows[slot]["item_id_2"] = 0
+            self.rows[slot]["quantity"] = 0
+            self.checked_slots.discard(slot)
         self.selected_slot = None
         self.refresh_tree()
-        self.app.update_status(f"Cleared slot in {self.title_name} (remember to Save).")
+        self.app.update_status(f"Cleared {len(slots)} slot(s) in {self.title_name} (remember to Save).")
+
+    def _max_selected(self) -> None:
+        if not self.app.doc.data:
+            messagebox.showwarning("No Save Loaded", "Open a save file first.")
+            return
+        slots = self._target_slots()
+        if not slots:
+            messagebox.showwarning(
+                "No Selection",
+                "Tick checkboxes beside items (or Ctrl+Click / Shift+Click) first.",
+            )
+            return
+        for slot in slots:
+            row = self.rows[slot]
+            self.app.doc.write_item_slot(
+                self.start_offset,
+                self.slot_size,
+                slot,
+                row["item_id_1"],
+                row["item_id_2"],
+                9999,
+            )
+            row["quantity"] = 9999
+        self.refresh_tree()
+        existing = set(self.tree.get_children())
+        to_reselect = [str(s) for s in slots if str(s) in existing]
+        if to_reselect and not self.checked_slots:
+            self.tree.selection_set(to_reselect)
+        self.app.update_status(f"Maxed out {len(slots)} selected item(s) in {self.title_name} to 9999.")
 
     def _max_all(self) -> None:
         if not self.app.doc.data:
