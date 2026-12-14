@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+
+# Save files, backups & reference spreadsheets
+*.BIN
+*.bin
+*.bak
+*.last.bak
+*.xlsx
+SAVEDATA*/
+
+# Optional external decryptor binaries / assets
+assets/
+*.exe
+*.dll
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
