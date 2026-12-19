@@ -33,13 +33,47 @@ STAT_OFFSETS: list[tuple[str, int, int, str]] = [
     ("Magic", 1853732, 2, "Core Attributes"),
     ("Ninjutsu", 1854296, 4, "Proficiencies"),
     ("Onmyo", 1854308, 4, "Proficiencies"),
+    ("Shiftling", 1854320, 4, "Proficiencies"),
     ("Sword", 1854092, 4, "Proficiencies"),
     ("Dual Sword", 1854104, 4, "Proficiencies"),
+    ("Spear", 1854116, 4, "Proficiencies"),
     ("Axe", 1854128, 4, "Proficiencies"),
     ("Kusarigama", 1854140, 4, "Proficiencies"),
     ("Odachi", 1854152, 4, "Proficiencies"),
     ("Tonfa", 1854164, 4, "Proficiencies"),
     ("Hatchet", 1854176, 4, "Proficiencies"),
+    ("Switchglaive", 1854188, 4, "Proficiencies"),
+    ("Splitstaff", 1854200, 4, "Proficiencies"),
+    ("Fists", 1854212, 4, "Proficiencies"),
+]
+
+# ---------------------------------------------------------------------------
+# Unified Skill Points (16-byte stride @ 1853744) & Proficiency (12-byte @ 1854092)
+
+# Verified by binary diff of PS4 APP.BIN vs maxed.BIN:
+#   pts_off + 0  (u32): Unspent skill points (e.g. 9999 in maxed.BIN)
+#   pts_off + 4  (u32): Bonus / lock points
+#   pts_off + 8  (u32): Spent / earned points (preserved unless modified)
+#   prof_off + 0 (u32): Proficiency value
+#   prof_off + 4 (u32): Proficiency skill level
+#   prof_off + 8 (u32): Proficiency level cap
+# ---------------------------------------------------------------------------
+SKILL_TREE_TABLE: list[tuple[str, int, int | None, str]] = [
+    ("Sword", 1853744, 1854092, "Weapons"),
+    ("Dual Swords", 1853760, 1854104, "Weapons"),
+    ("Spear", 1853776, 1854116, "Weapons"),
+    ("Axe", 1853792, 1854128, "Weapons"),
+    ("Kusarigama", 1853808, 1854140, "Weapons"),
+    ("Odachi", 1853824, 1854152, "Weapons"),
+    ("Tonfa", 1853840, 1854164, "Weapons"),
+    ("Hatchets", 1853856, 1854176, "Weapons"),
+    ("Switchglaive", 1853872, 1854188, "Weapons"),
+    ("Splitstaff", 1853888, 1854200, "Weapons"),
+    ("Fists", 1853904, 1854212, "Weapons"),
+    ("Samurai", 1854000, None, "Core Trees"),
+    ("Ninjutsu", 1854016, 1854296, "Core Trees"),
+    ("Onmyo Magic", 1854032, 1854308, "Core Trees"),
+    ("Shiftling", 1854048, 1854320, "Core Trees"),
 ]
 
 WEAPON_START = 972040
@@ -49,6 +83,10 @@ WEAPON_SLOTS = 700
 ITEM_START = 1072840
 ITEM_SIZE = 136
 ITEM_SLOTS = 900
+
+STOREHOUSE_GEAR_START = 1195240
+STOREHOUSE_GEAR_SIZE = 136
+STOREHOUSE_GEAR_SLOTS = 4000
 
 STOREHOUSE_ITEM_START = 1739240  # 1738912 raw in decrypted PS4 APP.BIN
 STOREHOUSE_ITEM_SIZE = 136
@@ -67,25 +105,178 @@ COLORS = {
     "card": "#1c2533",
     "card_alt": "#222d3d",
     "row_alt": "#151d29",
-    "border": "#2b394d",
-    "input": "#111822",
-    "text": "#e6edf5",
-    "muted": "#9aa8bd",
+    "border": "#3b4f6b",
+    "input": "#0c121b",
+    "input_readonly": "#182130",
+    "text": "#f1f5f9",
+    "text_readonly": "#94a3b8",
+    "muted": "#a3b3c9",
     "accent": "#2563eb",
     "accent_hover": "#1d4ed8",
     "badge_fg": "#93c5fd",
-    "success": "#10b981",
-    "success_hover": "#059669",
+    "success": "#059669",
+    "success_hover": "#047857",
     "warning": "#f59e0b",
     "danger": "#dc2626",
     "danger_hover": "#b91c1c",
     "selection": "#264370",
 }
 
+RARITY_COLORS: dict[int, str] = {
+    0: "#e2e8f0",  # Common
+    1: "#facc15",  # Uncommon
+    2: "#60a5fa",  # Rare
+    3: "#c084fc",  # Exotic
+    4: "#4ade80",  # Divine
+    5: "#fb923c",  # Ethereal
+}
+
+RARITY_LABELS = [
+    "0 - Common",
+    "1 - Uncommon",
+    "2 - Rare",
+    "3 - Exotic",
+    "4 - Divine",
+    "5 - Ethereal",
+]
+
+GRADE_SCALE = [
+    "D-", "D", "D+",
+    "C-", "C", "C+",
+    "B-", "B", "B+",
+    "A-", "A", "A+",
+    "AA-", "AA", "AA+", "AAA",
+]
+
+
+def format_effect_preview(effect_info: dict[str, str] | None, mag_str: str) -> str:
+    """Decode a raw effect magnitude into a human-friendly preview string."""
+    if not effect_info:
+        return ""
+    cap = str(effect_info.get("CAP", "")).strip()
+    if cap in ("(Passive)", "(Set Bonus)"):
+        return cap
+    raw = mag_str.strip()
+    if not raw:
+        return f"cap {cap}" if cap else ""
+    try:
+        mag = int(raw)
+    except ValueError:
+        return "invalid"
+
+    # Letter grade scaling (0=D- .. 6=B- .. 11=A+ .. 14=AA+)
+    if cap in GRADE_SCALE:
+        grade = GRADE_SCALE[mag] if 0 <= mag < len(GRADE_SCALE) else f"#{mag}"
+        return f"{grade} (cap {cap})"
+
+    # Tenths scaling (% or decimal caps like 15.5 / 2.0)
+    if "%" in cap or "." in cap:
+        sign = "-" if cap.startswith("-") else "+"
+        val = mag / 10.0
+        suffix = "%" if "%" in cap else ""
+        return f"{sign}{val:.1f}{suffix} (cap {cap})"
+
+    # Flat integer scaling (1:1) — note high-cap Imbue IDs (e.g. Cap 50/100) do not map 1:1
+    if cap.lstrip("+-").isdigit():
+        eff_name = str(effect_info.get("Effect", ""))
+        if eff_name.startswith("Imbue ") and int(cap.lstrip("+-")) >= 30:
+            return f"raw {mag} (cap {cap})"
+        sign = "-" if cap.startswith("-") else "+"
+        return f"{sign}{mag} (cap {cap})"
+
+    return f"val {mag} (cap {cap})" if cap else str(mag)
+
+
+EFFECT_EXCLUDE_RULES: dict[str, tuple[str, ...]] = {
+    "Weapons": (
+        "defense", "toughness", "vs. ", "damage taken", "attunement cost",
+        "yokai shift", "yokai ability", "running speed", "dash ki", "dodge ki",
+        "tenacity", "faster winded", "auto-life recovery", "extended invulnerability",
+        "extended dodge", "untouched onmyo", "untouched ninjutsu", "ninjutsu power",
+        "onmyo magic power", "elixir efficacy", "sensor", "resistance",
+        "set bonus requirements", "amrita absorption", "bare-handed",
+        "bow ", "rifle ", "cannon ", "ammo", "bullseye", "piercing projectiles",
+        "auto-target", "sloth (", "untouched clay bell",
+    ),
+    "Armor": (
+        "imbue ", "break", "block", "parry", "quick attack", "strong attack",
+        "high attack", "mid attack", "low attack", "grapple", "final blow",
+        "melee ", "ki pulse", "timely guard", "zero-ki", "ranged", "bow ",
+        "rifle ", "cannon ", "bullseye", "ammo", "piercing projectiles",
+        "auto-target", "attunement cost", "yokai shift", "yokai ability",
+        "sentience charge", "sloth (", "untouched clay bell", "set bonus requirements",
+    ),
+    "Accessories": (
+        "imbue ", "break", "block", "parry", "quick attack", "strong attack",
+        "high attack", "mid attack", "low attack", "grapple", "final blow",
+        "melee ", "ki pulse", "timely guard", "toughness",
+        "attunement cost", "yokai shift", "yokai ability", "sentience charge",
+    ),
+    "Soul Cores": (
+        "imbue ", "break", "block", "parry", "quick attack", "strong attack",
+        "high attack", "mid attack", "low attack", "grapple", "final blow",
+        "ki pulse", "timely guard", "toughness", "running speed", "dash ki",
+        "dodge ki", "extended dodge", "extended invulnerability",
+        "set bonus requirements", "untouched clay bell",
+    ),
+}
+
+
+def filter_effects_for_scope(effects: list[str], scope: str) -> list[str]:
+    """Filter formatted effect dropdown strings for a gear scope ('Weapons', 'Armor', etc.)."""
+    rules = EFFECT_EXCLUDE_RULES.get(scope)
+    if not rules:
+        return list(effects)
+    out: list[str] = []
+    for entry in effects:
+        name_part = entry.split(" - ", 1)[1].lower() if " - " in entry else entry.lower()
+        if not any(kw in name_part for kw in rules):
+            out.append(entry)
+    return out
+
+
+def validate_no_duplicate_effects(
+    effects_by_id: dict[str, dict[str, str]],
+    effects: list[dict[str, Any]],
+    start_idx: int = 1,
+) -> list[tuple[int, str]]:
+    """Raise ValueError on duplicate effects across slots; return any Imbue slots."""
+    seen_ids: dict[int, int] = {}
+    seen_names: dict[str, tuple[int, str]] = {}
+    imbue_slots: list[tuple[int, str]] = []
+    for i in range(start_idx, len(effects)):
+        eid = int(effects[i]["id"])
+        if eid == 0xFFFFFFFF:
+            continue
+        if eid in seen_ids:
+            raise ValueError(
+                f"Duplicate effect ID in slot #{seen_ids[eid] + 1} and #{i + 1}. "
+                "Nioh 2 will re-roll duplicate effects."
+            )
+        seen_ids[eid] = i
+        hx = f"{eid & 0xFFFF:04X}"
+        eff_name = str((effects_by_id.get(hx) or {}).get("Effect", "")).strip()
+        if eff_name:
+            norm = eff_name.lower()
+            if norm in seen_names:
+                prev_idx, prev_name = seen_names[norm]
+                raise ValueError(
+                    f"Duplicate effect '{prev_name}' in slot #{prev_idx + 1} and #{i + 1}. "
+                    "Nioh 2 will re-roll duplicate effects."
+                )
+            seen_names[norm] = (i, eff_name)
+            if norm.startswith("imbue "):
+                imbue_slots.append((i + 1, eff_name))
+    return imbue_slots
+
 
 def swap_endian_hex(hex_str: str) -> str:
     """Swap 2-byte endianness of a 4-char hex string (e.g. '05E7' <-> 'E705')."""
-    h = hex_str.strip().upper().zfill(4)
+    cleaned = hex_str.strip().upper()
+    if not cleaned or len(cleaned) > 4:
+        raise ValueError("Item ID must be 1 to 4 hex digits.")
+    int(cleaned, 16)  # validate hex digits
+    h = cleaned.zfill(4)
     return h[2:4] + h[0:2]
 
 
@@ -107,6 +298,26 @@ def write_le(buf: bytearray, offset: int, value: int, size: int) -> None:
     buf[offset : offset + size] = val.to_bytes(size, "little", signed=False)
 
 
+_NON_FILTER_KEYS = {
+    "Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R",
+    "Up", "Down", "Left", "Right", "Home", "End", "Prior", "Next",
+    "Escape", "Return", "Tab",
+}
+
+
+def schedule_debounce(widget: tk.Misc, attr_name: str, fn: Any, event: tk.Event | None = None, delay_ms: int = 120) -> None:
+    """Debounce callback execution on widget, skipping non-editing keys."""
+    if event is not None and event.keysym in _NON_FILTER_KEYS:
+        return
+    prev = getattr(widget, attr_name, None)
+    if prev is not None:
+        try:
+            widget.after_cancel(prev)
+        except Exception:
+            pass
+    setattr(widget, attr_name, widget.after(delay_ms, fn))
+
+
 class SearchableCombo(ttk.Combobox):
     """Combobox with live substring filtering on key release."""
 
@@ -115,9 +326,14 @@ class SearchableCombo(ttk.Combobox):
         self._all_values = list(all_values)
         self["values"] = self._all_values
         self.bind("<KeyRelease>", self._on_keyrelease)
+        self.bind("<<ComboboxSelected>>", self._restore_all_values, add="+")
+        self.bind("<FocusIn>", self._restore_all_values, add="+")
 
     def set_all_values(self, values: list[str]) -> None:
         self._all_values = list(values)
+        self["values"] = self._all_values
+
+    def _restore_all_values(self, _event: tk.Event) -> None:
         self["values"] = self._all_values
 
     def _on_keyrelease(self, event: tk.Event) -> None:
@@ -128,6 +344,407 @@ class SearchableCombo(ttk.Combobox):
             self["values"] = self._all_values
         else:
             self["values"] = [v for v in self._all_values if typed in v.lower()]
+
+
+class AddPickerModal(tk.Toplevel):
+    """Dark-slate modal dialog for picking and adding Items or Gear."""
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        title: str,
+        categories: list[str],
+        items_provider: Any,
+        mode: str,  # "item" or "gear"
+        on_add: Any,
+        show_rarity: bool = True,
+    ) -> None:
+        super().__init__(parent)
+        self.title(title)
+        self.configure(bg=COLORS["bg"])
+        self.resizable(True, True)
+        self.transient(parent.winfo_toplevel())
+        self.grab_set()
+
+        self.items_provider = items_provider
+        self.mode = mode
+        self.on_add = on_add
+        self._current_values: list[str] = []
+
+        outer = ttk.Frame(self, style="Card.TFrame", padding=16)
+        outer.pack(fill="both", expand=True, padx=12, pady=12)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(3, weight=1)
+
+        ttk.Label(outer, text=title, style="CardTitle.TLabel", font=("Segoe UI Semibold", 12)).grid(
+            row=0, column=0, sticky="w", pady=(0, 10)
+        )
+
+        # Row 1: Category + Search
+        filter_row = ttk.Frame(outer, style="Card.TFrame")
+        filter_row.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        filter_row.columnconfigure(3, weight=1)
+
+        ttk.Label(filter_row, text="Category:", style="Field.TLabel").grid(row=0, column=0, padx=(0, 6))
+        self.cat_var = tk.StringVar(value=categories[0])
+        self.cat_combo = ttk.Combobox(
+            filter_row,
+            textvariable=self.cat_var,
+            state="readonly",
+            values=categories,
+            width=22,
+        )
+        self.cat_combo.grid(row=0, column=1, padx=(0, 12))
+        self.cat_combo.bind("<<ComboboxSelected>>", self._on_category_change)
+
+        ttk.Label(filter_row, text="Search:", style="Field.TLabel").grid(row=0, column=2, padx=(0, 6))
+        self.search_var = tk.StringVar()
+        self.search_entry = ttk.Entry(filter_row, textvariable=self.search_var, style="Modern.TEntry")
+        self.search_entry.grid(row=0, column=3, sticky="ew")
+        self.search_entry.bind("<KeyRelease>", lambda e: schedule_debounce(self, "_search_job", self._populate_list, e))
+        ttk.Button(
+            filter_row,
+            text="×",
+            style="Ghost.TButton",
+            width=2,
+            command=lambda: (self.search_var.set(""), self._populate_list()),
+        ).grid(row=0, column=4, padx=(4, 0))
+
+        # Row 2: Match count + quick Select All / Clear
+        match_row = ttk.Frame(outer, style="Card.TFrame")
+        match_row.grid(row=2, column=0, sticky="ew", pady=(0, 4))
+        self.match_var = tk.StringVar(value="")
+        ttk.Label(match_row, textvariable=self.match_var, style="Muted.TLabel").pack(side="left")
+        ttk.Button(match_row, text="Clear", style="Ghost.TButton", width=6, command=self._clear_selection).pack(side="right")
+        ttk.Button(match_row, text="Select All", style="Ghost.TButton", width=9, command=self._select_all).pack(side="right", padx=(0, 4))
+
+        # Row 3: Scrollable Listbox
+        list_frame = tk.Frame(outer, bg=COLORS["border"], bd=1)
+        list_frame.grid(row=3, column=0, sticky="nsew", pady=(0, 10))
+        list_frame.rowconfigure(0, weight=1)
+        list_frame.columnconfigure(0, weight=1)
+
+        self.listbox = tk.Listbox(
+            list_frame,
+            bg=COLORS["input"],
+            fg=COLORS["text"],
+            selectbackground=COLORS["selection"],
+            selectforeground="#ffffff",
+            selectmode=tk.EXTENDED,
+            highlightthickness=0,
+            bd=0,
+            activestyle="none",
+            font=("Segoe UI", 10),
+            exportselection=False,
+        )
+        vsb = ttk.Scrollbar(list_frame, orient="vertical", command=self.listbox.yview)
+        self.listbox.configure(yscrollcommand=vsb.set)
+        self.listbox.grid(row=0, column=0, sticky="nsew")
+        vsb.grid(row=0, column=1, sticky="ns")
+        self.listbox.bind("<<ListboxSelect>>", self._on_pick)
+        self.listbox.bind("<Double-Button-1>", lambda _e: self._submit())
+
+        # Row 4: Options (Qty/Level + Rarity)
+        opt_row = ttk.Frame(outer, style="Card.TFrame")
+        opt_row.grid(row=4, column=0, sticky="ew", pady=(0, 10))
+
+        self.num_var = tk.StringVar(value="99" if mode == "item" else "50")
+        num_label = "Quantity:" if mode == "item" else "Level:"
+        ttk.Label(opt_row, text=num_label, style="Field.TLabel").pack(side="left", padx=(0, 6))
+        self.num_entry = ttk.Entry(opt_row, textvariable=self.num_var, width=9, style="Modern.TEntry")
+        self.num_entry.pack(side="left", padx=(0, 8))
+
+        if mode == "item":
+            for preset in (1, 10, 99, 999, 9999):
+                ttk.Button(
+                    opt_row,
+                    text=str(preset),
+                    style="Ghost.TButton",
+                    width=4,
+                    command=lambda v=preset: self.num_var.set(str(v)),
+                ).pack(side="left", padx=(0, 4))
+
+        self._show_rarity_opt = show_rarity
+        self.rarity_var = tk.StringVar(value=RARITY_LABELS[0] if not show_rarity else (RARITY_LABELS[3] if mode == "gear" else RARITY_LABELS[1]))
+        self.rarity_lbl = ttk.Label(opt_row, text="Rarity:", style="Field.TLabel")
+        self.rarity_combo = ttk.Combobox(
+            opt_row,
+            textvariable=self.rarity_var,
+            state="readonly",
+            values=RARITY_LABELS,
+            width=14,
+        )
+        if show_rarity and categories[0] != "Soul Core":
+            self.rarity_lbl.pack(side="left", padx=(12, 6))
+            self.rarity_combo.pack(side="left")
+
+        # Row 5: Hint + Buttons
+        foot = ttk.Frame(outer, style="Card.TFrame")
+        foot.grid(row=5, column=0, sticky="ew")
+
+        self.keep_open_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            foot,
+            text="Keep open to add more",
+            variable=self.keep_open_var,
+            style="Card.TCheckbutton",
+        ).pack(side="left")
+
+        ttk.Button(foot, text="Cancel", style="Ghost.TButton", command=self.destroy).pack(side="right")
+        self.add_btn_var = tk.StringVar(value="Add Item" if mode == "item" else "Add Gear")
+        ttk.Button(foot, textvariable=self.add_btn_var, style="Accent.TButton", command=self._submit).pack(side="right", padx=(0, 8))
+
+        self.status_var = tk.StringVar(value="")
+        ttk.Label(outer, textvariable=self.status_var, style="Muted.TLabel").grid(row=6, column=0, sticky="w", pady=(6, 0))
+
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.bind("<Return>", self._on_return_key)
+
+        self._populate_list()
+
+        # Center over parent window
+        top = parent.winfo_toplevel()
+        w, h = 640, 520
+        top.update_idletasks()
+        x = top.winfo_rootx() + max(20, (top.winfo_width() - w) // 2)
+        y = top.winfo_rooty() + max(20, (top.winfo_height() - h) // 2)
+        self.geometry(f"{w}x{h}+{x}+{y}")
+        self.minsize(540, 420)
+        self.search_entry.focus_set()
+
+    def _on_return_key(self, _ev: tk.Event) -> None:
+        if isinstance(self.focus_get(), ttk.Button):
+            return
+        self._submit()
+
+    def _on_category_change(self, _ev: tk.Event) -> None:
+        cat = self.cat_var.get()
+        if self.mode == "item":
+            if cat == "Smithing Texts":
+                self.num_var.set("1")
+                self.rarity_var.set(RARITY_LABELS[3])
+            elif cat == "Smithing Materials":
+                self.num_var.set("999")
+                self.rarity_var.set(RARITY_LABELS[3])
+        if self._show_rarity_opt:
+            if cat == "Soul Core":
+                self.rarity_lbl.pack_forget()
+                self.rarity_combo.pack_forget()
+            elif not self.rarity_combo.winfo_manager():
+                self.rarity_lbl.pack(side="left", padx=(12, 6))
+                self.rarity_combo.pack(side="left")
+        self._populate_list()
+
+    def _populate_list(self) -> None:
+        prev_sel = {self._current_values[i] for i in self.listbox.curselection() if i < len(self._current_values)}
+        all_vals = self.items_provider(self.cat_var.get())
+        q = self.search_var.get().strip().lower()
+        if q:
+            self._current_values = [v for v in all_vals if q in v.lower()]
+        else:
+            self._current_values = list(all_vals)
+        self.listbox.delete(0, tk.END)
+        for v in self._current_values:
+            self.listbox.insert(tk.END, v)
+        restored = [i for i, v in enumerate(self._current_values) if v in prev_sel]
+        if restored:
+            for i in restored:
+                self.listbox.selection_set(i)
+        elif self._current_values:
+            self.listbox.selection_set(0)
+        self._update_selection_label()
+
+    def _select_all(self) -> None:
+        if self._current_values:
+            self.listbox.selection_set(0, tk.END)
+            self._update_selection_label()
+
+    def _clear_selection(self) -> None:
+        self.listbox.selection_clear(0, tk.END)
+        self._update_selection_label()
+
+    def _update_selection_label(self) -> None:
+        total = len(self._current_values)
+        sel_cnt = len(self.listbox.curselection())
+        base = f"{total} matching entries"
+        self.match_var.set(f"{base}  •  {sel_cnt} selected" if sel_cnt > 1 else base)
+        noun = "Items" if self.mode == "item" else "Gear"
+        self.add_btn_var.set(f"Add {sel_cnt} {noun}" if sel_cnt > 1 else ("Add Item" if self.mode == "item" else "Add Gear"))
+
+    def _on_pick(self, _ev: tk.Event) -> None:
+        self._update_selection_label()
+        sel = self.listbox.curselection()
+        if not sel:
+            return
+        if len(sel) == 1:
+            chosen = self._current_values[sel[0]]
+            if self.mode == "item" and "smithing text" in chosen.lower():
+                self.num_var.set("1")
+                self.rarity_var.set(RARITY_LABELS[3])
+
+    def _submit(self) -> None:
+        sel = self.listbox.curselection()
+        if not sel:
+            messagebox.showwarning("No Selection", "Pick one or more entries from the list first.", parent=self)
+            return
+        chosen_list = [self._current_values[idx] for idx in sel]
+        try:
+            num = int(self.num_var.get().strip())
+            if num < 1:
+                raise ValueError("Value must be at least 1.")
+            rarity = int(self.rarity_var.get().split(" - ", 1)[0].strip())
+        except ValueError as exc:
+            messagebox.showerror("Invalid Input", f"Enter a valid positive number and rarity ({exc}).", parent=self)
+            return
+        payload: Any = chosen_list[0] if len(chosen_list) == 1 else chosen_list
+        ok, msg = self.on_add(payload, num, rarity, self)
+        if ok:
+            if self.keep_open_var.get():
+                self.status_var.set(msg)
+                if len(sel) == 1 and sel[0] + 1 < len(self._current_values):
+                    self.listbox.selection_clear(0, tk.END)
+                    self.listbox.selection_set(sel[0] + 1)
+                    self.listbox.see(sel[0] + 1)
+                else:
+                    self.listbox.selection_clear(0, tk.END)
+                self._update_selection_label()
+            else:
+                self.destroy()
+
+
+class EffectPickerModal(tk.Toplevel):
+    """Dark-slate modal dialog for searching and picking a special effect."""
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        slot_label: str,
+        effects: list[str],
+        on_pick: Any,
+        default_scope: str = "All Effects",
+    ) -> None:
+        super().__init__(parent)
+        self.title(f"Search Effect ({slot_label})")
+        self.configure(bg=COLORS["bg"])
+        self.resizable(True, True)
+        self.transient(parent.winfo_toplevel())
+        self.grab_set()
+
+        self._raw_effects = list(effects)
+        self._filtered: list[str] = []
+        self.on_pick = on_pick
+
+        outer = ttk.Frame(self, style="Card.TFrame", padding=16)
+        outer.pack(fill="both", expand=True, padx=12, pady=12)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(3, weight=1)
+
+        ttk.Label(outer, text=f"Pick Special Effect ({slot_label})", style="CardTitle.TLabel", font=("Segoe UI Semibold", 11)).grid(
+            row=0, column=0, sticky="w", pady=(0, 8)
+        )
+
+        s_row = ttk.Frame(outer, style="Card.TFrame")
+        s_row.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        s_row.columnconfigure(3, weight=1)
+        scope_choices = [default_scope, "All Effects"] if default_scope != "All Effects" else ["All Effects", "Weapons", "Armor", "Accessories", "Soul Cores"]
+        self.scope_var = tk.StringVar(value=default_scope)
+        ttk.Label(s_row, text="Scope:", style="Field.TLabel").grid(row=0, column=0, padx=(0, 6))
+        scope_cb = ttk.Combobox(s_row, textvariable=self.scope_var, state="readonly", values=scope_choices, width=18)
+        scope_cb.grid(row=0, column=1, padx=(0, 10))
+        scope_cb.bind("<<ComboboxSelected>>", lambda _e: self._populate())
+        ttk.Label(s_row, text="Search:", style="Field.TLabel").grid(row=0, column=2, padx=(0, 6))
+        self.search_var = tk.StringVar()
+        self.search_entry = ttk.Entry(s_row, textvariable=self.search_var, style="Modern.TEntry")
+        self.search_entry.grid(row=0, column=3, sticky="ew")
+        self.search_entry.bind("<KeyRelease>", lambda e: schedule_debounce(self, "_search_job", self._populate, e))
+        ttk.Button(
+            s_row,
+            text="×",
+            style="Ghost.TButton",
+            width=2,
+            command=lambda: (self.search_var.set(""), self._populate()),
+        ).grid(row=0, column=4, padx=(4, 0))
+
+        self.count_var = tk.StringVar(value="")
+        ttk.Label(outer, textvariable=self.count_var, style="Muted.TLabel").grid(row=2, column=0, sticky="w", pady=(0, 4))
+        ttk.Label(
+            outer,
+            text="Input guide: % or decimal caps use x10 (80 = 8.0%)  •  Grades: 0=D-, 6=B-, 11=A+, 14=AA+  •  Integers: 1:1",
+            style="Muted.TLabel",
+        ).grid(row=5, column=0, sticky="w", pady=(6, 0))
+
+        list_frame = tk.Frame(outer, bg=COLORS["border"], bd=1)
+        list_frame.grid(row=3, column=0, sticky="nsew", pady=(0, 10))
+        list_frame.rowconfigure(0, weight=1)
+        list_frame.columnconfigure(0, weight=1)
+
+        self.listbox = tk.Listbox(
+            list_frame,
+            bg=COLORS["input"],
+            fg=COLORS["text"],
+            selectbackground=COLORS["selection"],
+            selectforeground="#ffffff",
+            highlightthickness=0,
+            bd=0,
+            activestyle="none",
+            font=("Segoe UI", 10),
+            exportselection=False,
+        )
+        vsb = ttk.Scrollbar(list_frame, orient="vertical", command=self.listbox.yview)
+        self.listbox.configure(yscrollcommand=vsb.set)
+        self.listbox.grid(row=0, column=0, sticky="nsew")
+        vsb.grid(row=0, column=1, sticky="ns")
+        self.listbox.bind("<Double-Button-1>", lambda _e: self._select())
+
+        foot = ttk.Frame(outer, style="Card.TFrame")
+        foot.grid(row=4, column=0, sticky="ew")
+        ttk.Button(foot, text="Clear (Empty)", style="Danger.TButton", command=self._clear).pack(side="left")
+        ttk.Button(foot, text="Cancel", style="Ghost.TButton", command=self.destroy).pack(side="right")
+        ttk.Button(foot, text="Select Effect", style="Accent.TButton", command=self._select).pack(side="right", padx=(0, 8))
+
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.bind("<Return>", self._on_return_key)
+
+        self._populate()
+
+        top = parent.winfo_toplevel()
+        w, h = 580, 480
+        top.update_idletasks()
+        x = top.winfo_rootx() + max(20, (top.winfo_width() - w) // 2)
+        y = top.winfo_rooty() + max(20, (top.winfo_height() - h) // 2)
+        self.geometry(f"{w}x{h}+{x}+{y}")
+        self.minsize(480, 380)
+        self.search_entry.focus_set()
+
+    def _on_return_key(self, _ev: tk.Event) -> None:
+        if isinstance(self.focus_get(), ttk.Button):
+            return
+        self._select()
+
+    def _populate(self) -> None:
+        scoped = ["FFFFFFFF - Empty"] + filter_effects_for_scope(self._raw_effects, self.scope_var.get())
+        q = self.search_var.get().strip().lower()
+        if q:
+            self._filtered = [e for e in scoped if q in e.lower()]
+        else:
+            self._filtered = scoped
+        self.listbox.delete(0, tk.END)
+        for item in self._filtered:
+            self.listbox.insert(tk.END, item)
+        self.count_var.set(f"{len(self._filtered)} effects")
+        if self._filtered:
+            self.listbox.selection_set(0)
+
+    def _select(self) -> None:
+        sel = self.listbox.curselection()
+        if not sel:
+            return
+        self.on_pick(self._filtered[sel[0]])
+        self.destroy()
+
+    def _clear(self) -> None:
+        self.on_pick("FFFFFFFF - Empty")
+        self.destroy()
 
 
 class SaveDocument:
@@ -143,9 +760,24 @@ class SaveDocument:
 
         self.items_db: dict[str, dict[str, str]] = {}
         self.effects_db: list[dict[str, str]] = []
+        self.effects_by_id: dict[str, dict[str, str]] = {}
         self.effect_dropdown: list[str] = []
-        self.item_dropdown: list[str] = []
+        self.effect_dropdown_by_id: dict[str, str] = {}
+        self.consumable_dropdown: list[str] = []
+        self.gear_dropdown: list[str] = []
         self._load_databases()
+
+    @staticmethod
+    def is_gear_type(item_type: str) -> bool:
+        return (
+            item_type == "Weapon"
+            or item_type.startswith("Armor - ")
+            or item_type in ("Accessory", "Soul Core")
+        )
+
+    @staticmethod
+    def is_consumable_type(item_type: str) -> bool:
+        return item_type in ("Usable Items", "Smithing Materials", "Key Items", "Projectiles")
 
     def _load_databases(self) -> None:
         items_path = self.base_dir / "assets" / "items.json"
@@ -162,14 +794,90 @@ class SaveDocument:
             self.items_db = {k.upper(): v for k, v in bundle.get("items", {}).items()}
             self.effects_db = bundle.get("effects", [])
 
-        self.item_dropdown = sorted(
+        self.consumable_dropdown = sorted(
             f"{k} - {v.get('name', 'Unknown')} ({v.get('type', '?')})"
             for k, v in self.items_db.items()
+            if self.is_consumable_type(v.get("type", ""))
         )
-        self.effect_dropdown = [
-            f"{e.get('id', '')} - {e.get('Effect', 'Unknown')}"
+        self.gear_dropdown = sorted(
+            f"{k} - {v.get('name', 'Unknown')} ({v.get('type', '?')})"
+            for k, v in self.items_db.items()
+            if self.is_gear_type(v.get("type", ""))
+        )
+        self.effects_by_id = {
+            str(e.get("id", "")).upper(): e
             for e in self.effects_db
-        ]
+            if e.get("id")
+        }
+        self.effect_dropdown = []
+        self.effect_dropdown_by_id = {}
+        for e in self.effects_db:
+            eid_hex = str(e.get("id", "")).upper()
+            label = (
+                f"{eid_hex} - {e.get('Effect', 'Unknown')}  [Cap: {e['CAP']}]"
+                if e.get("CAP")
+                else f"{eid_hex} - {e.get('Effect', 'Unknown')}"
+            )
+            self.effect_dropdown.append(label)
+            if eid_hex:
+                self.effect_dropdown_by_id.setdefault(eid_hex, label)
+
+    def filtered_consumable_dropdown(self, category: str) -> list[str]:
+        if category == "Smithing Texts":
+            return sorted(
+                f"{k} - {v.get('name', 'Unknown')} ({v.get('type', '?')})"
+                for k, v in self.items_db.items()
+                if v.get("name", "").lower().startswith("smithing text")
+            )
+        if category in ("All Items & Mats", ""):
+            return self.consumable_dropdown
+        return sorted(
+            f"{k} - {v.get('name', 'Unknown')} ({v.get('type', '?')})"
+            for k, v in self.items_db.items()
+            if v.get("type", "") == category
+        )
+
+    def filtered_gear_dropdown(self, category: str) -> list[str]:
+        if category in ("All Gear", ""):
+            return self.gear_dropdown
+        if category == "All Armor":
+            return sorted(
+                f"{k} - {v.get('name', 'Unknown')} ({v.get('type', '?')})"
+                for k, v in self.items_db.items()
+                if v.get("type", "").startswith("Armor - ")
+            )
+        if category == "All Accessories & Cores":
+            return sorted(
+                f"{k} - {v.get('name', 'Unknown')} ({v.get('type', '?')})"
+                for k, v in self.items_db.items()
+                if v.get("type", "") in ("Accessory", "Soul Core")
+            )
+        return sorted(
+            f"{k} - {v.get('name', 'Unknown')} ({v.get('type', '?')})"
+            for k, v in self.items_db.items()
+            if v.get("type", "") == category
+        )
+
+    def next_item_seq(self) -> int:
+        """Return next unique acquisition sequence ID (+32) across all item/gear tables."""
+        max_seq = 0
+        for start, size, slots in (
+            (WEAPON_START, WEAPON_SIZE, WEAPON_SLOTS),
+            (ITEM_START, ITEM_SIZE, ITEM_SLOTS),
+            (STOREHOUSE_GEAR_START, STOREHOUSE_GEAR_SIZE, STOREHOUSE_GEAR_SLOTS),
+            (STOREHOUSE_ITEM_START, STOREHOUSE_ITEM_SIZE, STOREHOUSE_ITEM_SLOTS),
+        ):
+            if len(self.data) < start + size:
+                continue
+            for slot in range(slots):
+                off = start + slot * size
+                if off + 36 > len(self.data):
+                    break
+                if read_le(self.data, off, 2) not in (0, 0xFFFF):
+                    seq = read_le(self.data, off + 32, 4)
+                    if seq > max_seq:
+                        max_seq = seq
+        return max_seq + 1
 
     def is_known_item(self, item_id_1: int) -> bool:
         """Return True if item_id_1 resolves to a known entry in items_db."""
@@ -193,10 +901,15 @@ class SaveDocument:
         with open(path, "rb") as f:
             raw = f.read()
 
-        if "SAVEDATA" in name and name.endswith(".BIN"):
+        # Plaintext detection works regardless of filename:
+        #   PC SAVEDATA.BIN / decr_SAVEDATA.BIN: 00000000 at offset 328 (0x148)
+        #   PS4 APP.BIN: 00000000 at offset 0
+        is_plain_pc = len(raw) >= PS4_PADDING + 4 and raw[PS4_PADDING : PS4_PADDING + 4] == b"\x00\x00\x00\x00" and raw[:4] != b"\x00\x00\x00\x00"
+        is_plain_ps4 = raw[:4] == b"\x00\x00\x00\x00"
+
+        if is_plain_pc or ("SAVEDATA" in name and name.endswith(".BIN")):
             self.mode = "PC"
-            # Plaintext PC SAVEDATA.BIN / decr_SAVEDATA.BIN has 00000000 at offset 328
-            if len(raw) >= PS4_PADDING + 4 and raw[PS4_PADDING : PS4_PADDING + 4] == b"\x00\x00\x00\x00":
+            if is_plain_pc:
                 self.already_decrypted = True
                 self.data = bytearray(raw)
             else:
@@ -209,20 +922,25 @@ class SaveDocument:
                     )
                 temp_in = pc_dir / "SAVEDATA.BIN"
                 temp_out = pc_dir / "decr_SAVEDATA.BIN"
-                shutil.copy2(path, temp_in)
-                subprocess.run(
-                    [str(pc_exe)],
-                    input="SAVEDATA.BIN\n",
-                    text=True,
-                    cwd=str(pc_dir),
-                    check=True,
-                )
-                with open(temp_out, "rb") as f:
-                    self.data = bytearray(f.read())
+                try:
+                    shutil.copy2(path, temp_in)
+                    subprocess.run(
+                        [str(pc_exe)],
+                        input="SAVEDATA.BIN\n",
+                        text=True,
+                        cwd=str(pc_dir),
+                        check=True,
+                    )
+                    with open(temp_out, "rb") as f:
+                        self.data = bytearray(f.read())
+                finally:
+                    for tmp in (temp_in, temp_out):
+                        if tmp.exists():
+                            tmp.unlink()
                 self.already_decrypted = False
-        elif name == "APP.BIN" or raw[:4] == b"\x00\x00\x00\x00":
+        elif is_plain_ps4 or name == "APP.BIN" or len(raw) == 2715104:
             self.mode = "PS4"
-            if raw[:4] == b"\x00\x00\x00\x00":
+            if is_plain_ps4:
                 self.already_decrypted = True
                 self.data = bytearray(b"\x00" * PS4_PADDING + raw)
             else:
@@ -235,10 +953,15 @@ class SaveDocument:
                     )
                 temp_in = ps4_dir / "APP.BIN"
                 temp_out = ps4_dir / "APP.BIN_out.bin"
-                shutil.copy2(path, temp_in)
-                subprocess.run([str(ps4_exe), "APP.BIN"], cwd=str(ps4_dir), check=True)
-                with open(temp_out, "rb") as f:
-                    dec = f.read()
+                try:
+                    shutil.copy2(path, temp_in)
+                    subprocess.run([str(ps4_exe), "APP.BIN"], cwd=str(ps4_dir), check=True)
+                    with open(temp_out, "rb") as f:
+                        dec = f.read()
+                finally:
+                    for tmp in (temp_in, temp_out):
+                        if tmp.exists():
+                            tmp.unlink()
                 self.already_decrypted = False
                 self.data = bytearray(b"\x00" * PS4_PADDING + dec)
         else:
@@ -273,10 +996,15 @@ class SaveDocument:
                 ps4_exe = ps4_dir / "ps4.exe"
                 temp_in = ps4_dir / "APP.BIN_out.bin"
                 temp_out = ps4_dir / "APP.BIN_out.bin_out.bin"
-                with open(temp_in, "wb") as f:
-                    f.write(payload)
-                subprocess.run([str(ps4_exe), temp_in.name], cwd=str(ps4_dir), check=True)
-                shutil.copy2(temp_out, out_path)
+                try:
+                    with open(temp_in, "wb") as f:
+                        f.write(payload)
+                    subprocess.run([str(ps4_exe), temp_in.name], cwd=str(ps4_dir), check=True)
+                    shutil.copy2(temp_out, out_path)
+                finally:
+                    for tmp in (temp_in, temp_out):
+                        if tmp.exists():
+                            tmp.unlink()
         else:
             if self.already_decrypted:
                 with open(out_path, "wb") as f:
@@ -290,16 +1018,21 @@ class SaveDocument:
                     )
                 temp_in = pc_dir / "decr_SAVEDATA.BIN"
                 temp_out = pc_dir / "decr_decr_SAVEDATA.BIN"
-                with open(temp_in, "wb") as f:
-                    f.write(self.data)
-                subprocess.run(
-                    [str(pc_exe)],
-                    input="decr_SAVEDATA.BIN\n",
-                    text=True,
-                    cwd=str(pc_dir),
-                    check=True,
-                )
-                shutil.copy2(temp_out, out_path)
+                try:
+                    with open(temp_in, "wb") as f:
+                        f.write(self.data)
+                    subprocess.run(
+                        [str(pc_exe)],
+                        input="decr_SAVEDATA.BIN\n",
+                        text=True,
+                        cwd=str(pc_dir),
+                        check=True,
+                    )
+                    shutil.copy2(temp_out, out_path)
+                finally:
+                    for tmp in (temp_in, temp_out):
+                        if tmp.exists():
+                            tmp.unlink()
 
         self.file_path = out_path
         self.dirty = False
@@ -335,20 +1068,124 @@ class SaveDocument:
         write_le(self.data, off + 4, qty, 4)
         self.dirty = True
 
-    def clear_item_slot(self, start: int, size: int, slot: int) -> None:
+    def init_item_slot(
+        self,
+        start: int,
+        size: int,
+        slot: int,
+        id1: int,
+        qty: int,
+        rarity: int = 1,
+        is_smithing_text: bool = False,
+    ) -> None:
+        """Initialize a brand-new consumable/material/key item slot with valid game metadata."""
         off = start + slot * size
-        write_le(self.data, off, 0, 2)
-        write_le(self.data, off + 2, 0, 2)
-        write_le(self.data, off + 4, 0, 4)
+        seq = self.next_item_seq()
+        self.data[off : off + size] = b"\x00" * size
+        write_le(self.data, off, id1, 2)
+        write_le(self.data, off + 2, id1, 2)
+        write_le(self.data, off + 4, qty, 4)
+        # Flag +16: 0x42 matches a real unread Smithing Text (verified in maxed.BIN); 0x00 for normal items
+        write_le(self.data, off + 16, 0x42 if is_smithing_text else 0x00, 4)
+        write_le(self.data, off + 20, 3 if is_smithing_text else (rarity & 0xFF), 1)
+        self.data[off + 24 : off + 28] = b"\x88\x13\xff\x00"
+        write_le(self.data, off + 32, seq, 4)
         self.dirty = True
 
-    # -- Weapon helpers (144-byte slots) ------------------------------------
-    def parse_weapons(self) -> list[dict[str, Any]]:
+    def init_gear_slot(
+        self,
+        slot: int,
+        id1: int,
+        level: int,
+        rarity: int,
+        item_type: str,
+        start: int = WEAPON_START,
+        size: int = WEAPON_SIZE,
+    ) -> dict[str, Any]:
+        """Initialize a brand-new Weapon/Armor/Accessory/Soul Core slot (144B carried or 136B storehouse)."""
+        off = start + slot * size
+        seq = self.next_item_seq()
+        is_soul_core = item_type == "Soul Core"
+        self.data[off : off + size] = b"\x00" * size
+        write_le(self.data, off, id1, 2)
+        write_le(self.data, off + 2, id1, 2)
+        write_le(self.data, off + 4, 1, 2)
+        write_le(self.data, off + 6, level, 2)
+        write_le(self.data, off + 8, level, 2)
+        write_le(self.data, off + 10, 0, 2)
+        write_le(self.data, off + 12, 0, 4)
+        # Owned gear flag: 0x2000 for Soul Cores, 0x80 for Weapons/Armor/Accessories (verified in APP.BIN)
+        write_le(self.data, off + 16, 0x2000 if is_soul_core else 0x80, 4)
+        write_le(self.data, off + 20, 0xFF if is_soul_core else (rarity & 0xFF), 1)
+        self.data[off + 24 : off + 28] = b"\x88\x13\xff\x00"
+        write_le(self.data, off + 32, seq, 4)
+        effects = []
+        for i in range(7):
+            e_off = off + 36 + i * 12
+            write_le(self.data, e_off, 0xFFFFFFFF, 4)
+            write_le(self.data, e_off + 4, 0, 4)
+            write_le(self.data, e_off + 8, 0, 2)
+            write_le(self.data, e_off + 10, 0, 2)
+            effects.append({"id": 0xFFFFFFFF, "mag": 0, "f1": 0, "f2": 0})
+        write_le(self.data, off + 120, 0xFFFFFFFF, 4)
+        self.dirty = True
+        return {
+            "slot": slot,
+            "offset": off,
+            "item_id_1": id1,
+            "item_id_2": id1,
+            "quantity": 1,
+            "level": level,
+            "level_start": level,
+            "higher_mod": 0,
+            "fam": 0,
+            "tier": 0xFF if is_soul_core else (rarity & 0xFF),
+            "yokai_gauge": 5000,
+            "rcmd_level": 0xFF,
+            "remodel_type": 0,
+            "attempts": 0,
+            "effects": effects,
+        }
+
+    def clear_gear_slot(
+        self,
+        slot: int,
+        start: int = WEAPON_START,
+        size: int = WEAPON_SIZE,
+    ) -> None:
+        """Reset a gear slot back to the authentic empty-slot layout."""
+        off = start + slot * size
+        self.data[off : off + size] = b"\x00" * size
+        write_le(self.data, off + 16, 0x02, 4)
+        write_le(self.data, off + 20, 0xFF, 1)
+        self.data[off + 24 : off + 28] = b"\x88\x13\xff\x00"
+        write_le(self.data, off + 40, 0xFFFFFFFF, 4)
+        write_le(self.data, off + 44, 0xFFFFFFFF, 4)
+        write_le(self.data, off + 48, 0xFFFFFFFF, 4)
+        self.dirty = True
+
+    def clear_item_slot(self, start: int, size: int, slot: int) -> None:
+        off = start + slot * size
+        self.data[off : off + size] = b"\x00" * size
+        write_le(self.data, off + 16, 0x02, 4)
+        write_le(self.data, off + 20, 0xFF, 1)
+        self.data[off + 24 : off + 28] = b"\x88\x13\xff\x00"
+        self.dirty = True
+
+    # -- Gear helpers (144-byte carried / 136-byte storehouse slots) --------
+    def parse_gear_table(
+        self,
+        start: int = WEAPON_START,
+        size: int = WEAPON_SIZE,
+        slots: int = WEAPON_SLOTS,
+    ) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
-        if len(self.data) < WEAPON_START + WEAPON_SIZE:
+        if len(self.data) < start + size:
             return rows
-        for slot in range(WEAPON_SLOTS):
-            off = WEAPON_START + slot * WEAPON_SIZE
+        for slot in range(slots):
+            off = start + slot * size
+            if off + size > len(self.data):
+                break
             id1 = read_le(self.data, off, 2)
             effects = []
             for i in range(7):
@@ -382,8 +1219,16 @@ class SaveDocument:
             )
         return rows
 
-    def write_weapon(self, w: dict[str, Any]) -> None:
-        off = WEAPON_START + w["slot"] * WEAPON_SIZE
+    def parse_weapons(self) -> list[dict[str, Any]]:
+        return self.parse_gear_table(WEAPON_START, WEAPON_SIZE, WEAPON_SLOTS)
+
+    def write_gear_slot(
+        self,
+        w: dict[str, Any],
+        start: int = WEAPON_START,
+        size: int = WEAPON_SIZE,
+    ) -> None:
+        off = start + w["slot"] * size
         write_le(self.data, off, w["item_id_1"], 2)
         write_le(self.data, off + 2, w["item_id_2"], 2)
         write_le(self.data, off + 4, w["quantity"], 2)
@@ -403,6 +1248,9 @@ class SaveDocument:
             write_le(self.data, e_off + 8, eff["f1"], 2)
             write_le(self.data, e_off + 10, eff["f2"], 2)
         self.dirty = True
+
+    def write_weapon(self, w: dict[str, Any]) -> None:
+        self.write_gear_slot(w, WEAPON_START, WEAPON_SIZE)
 
     # -- Scroll helpers (248-byte slots) ------------------------------------
     def parse_scrolls(self) -> list[dict[str, Any]]:
@@ -454,6 +1302,15 @@ class SaveDocument:
             write_le(self.data, e_off + 4, eff["mag"], 4)
         self.dirty = True
 
+    def clear_scroll_slot(self, slot: int) -> None:
+        """Reset a scroll slot cleanly."""
+        off = SCROLL_START + slot * SCROLL_SIZE
+        self.data[off : off + SCROLL_SIZE] = b"\x00" * SCROLL_SIZE
+        write_le(self.data, off, 0xFFFF, 2)
+        for i in range(7):
+            write_le(self.data, off + 40 + i * 12, 0xFFFFFFFF, 4)
+        self.dirty = True
+
 
 class ItemTableTab(ttk.Frame):
     """Reusable modern split-pane tab for Storehouse and Carried Inventory."""
@@ -480,9 +1337,12 @@ class ItemTableTab(ttk.Frame):
         self.selected_slot: int | None = None
         self.checked_slots: set[int] = set()
         self.filter_var = tk.StringVar()
+        self.cat_filter_var = tk.StringVar(value="All Categories")
         self.count_var = tk.StringVar(value="0 items")
         self._sort_col: str = "slot"
         self._sort_desc: bool = False
+        self._pending_edit: bool = False
+        self._suspend_pending: bool = False
 
         self._build_ui()
 
@@ -492,9 +1352,27 @@ class ItemTableTab(ttk.Frame):
         bar.pack(fill="x", padx=12, pady=(12, 8))
 
         ttk.Label(bar, text="Search:", style="SurfaceMuted.TLabel").pack(side="left", padx=(0, 6))
-        self.search_entry = ttk.Entry(bar, textvariable=self.filter_var, width=30, style="Modern.TEntry")
-        self.search_entry.pack(side="left", padx=(0, 6))
-        self.search_entry.bind("<KeyRelease>", lambda _e: self.refresh_tree())
+        self.search_entry = ttk.Entry(bar, textvariable=self.filter_var, width=24, style="Modern.TEntry")
+        self.search_entry.pack(side="left", padx=(0, 4))
+        self.search_entry.bind("<KeyRelease>", lambda e: schedule_debounce(self, "_search_job", self.refresh_tree, e))
+        ttk.Button(
+            bar,
+            text="×",
+            style="Ghost.TButton",
+            width=2,
+            command=lambda: (self.filter_var.set(""), self.refresh_tree()),
+        ).pack(side="left", padx=(0, 8))
+
+        ttk.Label(bar, text="Filter:", style="SurfaceMuted.TLabel").pack(side="left", padx=(0, 6))
+        self.cat_filter_combo = ttk.Combobox(
+            bar,
+            textvariable=self.cat_filter_var,
+            state="readonly",
+            values=["All Categories", "Smithing Materials", "Smithing Texts", "Usable Items", "Key Items", "Projectiles"],
+            width=18,
+        )
+        self.cat_filter_combo.pack(side="left", padx=(0, 6))
+        self.cat_filter_combo.bind("<<ComboboxSelected>>", lambda _e: self.refresh_tree())
 
         ttk.Button(bar, text="Clear", style="Ghost.TButton", command=self._clear_filter).pack(side="left", padx=(0, 12))
         ttk.Label(bar, textvariable=self.count_var, style="Badge.TLabel").pack(side="left")
@@ -502,6 +1380,14 @@ class ItemTableTab(ttk.Frame):
         self.clear_checks_btn = ttk.Button(
             bar, text="Clear Checks", style="Ghost.TButton", command=self._clear_all_checks
         )
+
+        if self.allow_add:
+            ttk.Button(
+                bar,
+                text="+ Add Item...",
+                style="Accent.TButton",
+                command=self._open_add_modal,
+            ).pack(side="right", padx=(8, 0))
 
         ttk.Button(
             bar,
@@ -512,7 +1398,7 @@ class ItemTableTab(ttk.Frame):
         self.max_sel_btn = ttk.Button(
             bar,
             text="Max Selected (9999)",
-            style="Accent.TButton",
+            style="Ghost.TButton",
             command=self._max_selected,
         )
         self.max_sel_btn.pack(side="right", padx=(0, 8))
@@ -557,6 +1443,8 @@ class ItemTableTab(ttk.Frame):
 
         self.tree.tag_configure("even", background=COLORS["input"])
         self.tree.tag_configure("odd", background=COLORS["row_alt"])
+        for r_idx, r_col in RARITY_COLORS.items():
+            self.tree.tag_configure(f"rarity_{r_idx}", foreground=r_col)
 
         vsb = ttk.Scrollbar(left_card, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=vsb.set)
@@ -590,10 +1478,12 @@ class ItemTableTab(ttk.Frame):
 
         ttk.Label(form, text="Item ID (Hex)", style="Field.TLabel").grid(row=1, column=0, sticky="w", pady=6, padx=(0, 10))
         self.id_var = tk.StringVar()
+        self.id_var.trace_add("write", self._mark_pending)
         ttk.Entry(form, textvariable=self.id_var, style="Modern.TEntry").grid(row=1, column=1, sticky="ew", pady=6)
 
         ttk.Label(form, text="Quantity", style="Field.TLabel").grid(row=2, column=0, sticky="w", pady=6, padx=(0, 10))
         self.qty_var = tk.StringVar()
+        self.qty_var.trace_add("write", self._mark_pending)
         self.qty_entry = ttk.Entry(form, textvariable=self.qty_var, style="Modern.TEntry")
         self.qty_entry.grid(row=2, column=1, sticky="ew", pady=6)
         self.qty_entry.bind("<Return>", lambda _e: self._apply_edit())
@@ -622,34 +1512,49 @@ class ItemTableTab(ttk.Frame):
 
         if self.allow_add:
             ttk.Separator(right_card, orient="horizontal").pack(fill="x", pady=12)
-            ttk.Label(right_card, text="Add New Item to First Empty Slot", style="CardTitle.TLabel").pack(
-                anchor="w", pady=(0, 8)
-            )
-            self.add_combo = SearchableCombo(right_card, self.app.doc.item_dropdown, width=38)
-            self.add_combo.pack(fill="x", pady=(0, 8))
+            ttk.Label(
+                right_card,
+                text="Tip: Click '+ Add Item...' above to add Smithing Materials, Smithing Texts, or Usables.\n"
+                "Weapons, Armor, Accessories, and Soul Cores are managed on their own tabs.",
+                style="Muted.TLabel",
+                wraplength=340,
+            ).pack(anchor="w")
 
-            add_row = ttk.Frame(right_card, style="Card.TFrame")
-            add_row.pack(fill="x")
-            ttk.Label(add_row, text="Qty:", style="Field.TLabel").pack(side="left", padx=(0, 6))
-            self.add_qty_var = tk.StringVar(value="99")
-            ttk.Entry(add_row, textvariable=self.add_qty_var, width=10, style="Modern.TEntry").pack(
-                side="left", padx=(0, 10)
-            )
-            ttk.Button(add_row, text="Add Item", style="Accent.TButton", command=self._add_item).pack(side="left")
+    def _mark_pending(self, *_args: Any) -> None:
+        if not self._suspend_pending and self.selected_slot is not None:
+            self._pending_edit = True
 
     def reload(self) -> None:
-        self.rows = self.app.doc.parse_item_table(self.start_offset, self.slot_size, self.slot_count)
-        self.selected_slot = None
-        self.checked_slots.clear()
-        self.slot_var.set("")
-        self.id_var.set("")
-        self.qty_var.set("")
-        self.sel_info_var.set("Select an item on the left to edit, or tick checkboxes to batch-edit.")
+        self._suspend_pending = True
+        try:
+            self.rows = self.app.doc.parse_item_table(self.start_offset, self.slot_size, self.slot_count)
+            self.selected_slot = None
+            self.checked_slots.clear()
+            self.filter_var.set("")
+            self.cat_filter_var.set("All Categories")
+            present_cats = sorted(
+                {
+                    self.app.doc.lookup_item(r["item_id_1"])[2]
+                    for r in self.rows
+                    if self.app.doc.is_known_item(r["item_id_1"])
+                }
+            )
+            base_cats = ["All Categories", "Smithing Materials", "Smithing Texts", "Usable Items", "Key Items", "Projectiles"]
+            extra = [c for c in present_cats if c not in base_cats]
+            self.cat_filter_combo["values"] = base_cats + extra
+            self.slot_var.set("")
+            self.id_var.set("")
+            self.qty_var.set("")
+            self.sel_info_var.set("Select an item on the left to edit, or tick checkboxes to batch-edit.")
+        finally:
+            self._pending_edit = False
+            self._suspend_pending = False
         self.refresh_tree()
 
     def refresh_tree(self) -> None:
         self.tree.delete(*self.tree.get_children())
         q = self.filter_var.get().strip().lower()
+        cat_sel = self.cat_filter_var.get()
         total_known = 0
         items_to_show: list[tuple[dict[str, Any], str, str, str]] = []
         for row in self.rows:
@@ -657,6 +1562,11 @@ class ItemTableTab(ttk.Frame):
                 continue
             total_known += 1
             hex_id, name, cat = self.app.doc.lookup_item(row["item_id_1"])
+            if cat_sel == "Smithing Texts":
+                if not name.lower().startswith("smithing text"):
+                    continue
+            elif cat_sel != "All Categories" and cat != cat_sel:
+                continue
             if q and q not in name.lower() and q not in hex_id.lower() and q not in cat.lower():
                 continue
             items_to_show.append((row, hex_id, name, cat))
@@ -785,26 +1695,32 @@ class ItemTableTab(ttk.Frame):
 
     def _clear_filter(self) -> None:
         self.filter_var.set("")
+        self.cat_filter_var.set("All Categories")
         self.refresh_tree()
 
     def _on_select(self, _event: tk.Event) -> None:
         sel = self.tree.selection()
         if not sel:
             return
-        slot = int(sel[0])
-        self.selected_slot = slot
-        row = self.rows[slot]
-        hex_id, name, cat = self.app.doc.lookup_item(row["item_id_1"])
-        self.slot_var.set(str(slot))
-        self.id_var.set(hex_id)
-        self.qty_var.set(str(row["quantity"]))
-        if len(sel) > 1:
-            self.sel_info_var.set(
-                f"{len(sel)} items selected  •  Click 'Max Selected' or 'Delete' to apply to all."
-            )
-        else:
-            self.sel_info_var.set(f"{name}  [{cat}]  (File offset: {row['offset'] - PS4_PADDING:#x})")
-        self._update_action_labels()
+        self._suspend_pending = True
+        try:
+            slot = int(sel[0])
+            self.selected_slot = slot
+            row = self.rows[slot]
+            hex_id, name, cat = self.app.doc.lookup_item(row["item_id_1"])
+            self.slot_var.set(str(slot))
+            self.id_var.set(hex_id)
+            self.qty_var.set(str(row["quantity"]))
+            if len(sel) > 1:
+                self.sel_info_var.set(
+                    f"{len(sel)} items selected  •  Click 'Max Selected' or 'Delete' to apply to all."
+                )
+            else:
+                self.sel_info_var.set(f"{name}  [{cat}]  (File offset: {row['offset'] - PS4_PADDING:#x})")
+            self._update_action_labels()
+        finally:
+            self._pending_edit = False
+            self._suspend_pending = False
 
     def _apply_edit(self) -> None:
         if self.selected_slot is None:
@@ -813,9 +1729,11 @@ class ItemTableTab(ttk.Frame):
         try:
             hex_swapped = swap_endian_hex(self.id_var.get())
             id1 = int(hex_swapped, 16)
-            qty = max(0, int(self.qty_var.get().strip()))
-        except ValueError:
-            messagebox.showerror("Invalid Input", "Enter a 4-digit hex Item ID and an integer quantity.")
+            qty = int(self.qty_var.get().strip())
+            if qty < 1 or qty > 0xFFFFFFFF:
+                raise ValueError(f"Quantity must be between 1 and {0xFFFFFFFF} (use Delete Item to remove).")
+        except ValueError as exc:
+            messagebox.showerror("Invalid Input", f"Invalid item value: {exc}")
             return
 
         row = self.rows[self.selected_slot]
@@ -829,6 +1747,7 @@ class ItemTableTab(ttk.Frame):
         self.tree.yview_moveto(y_top)
         if str(self.selected_slot) in self.tree.get_children():
             self.tree.selection_set(str(self.selected_slot))
+        self._pending_edit = False
         self.app.update_status(f"Updated {self.title_name} slot {self.selected_slot} (remember to Save).")
 
     def _target_slots(self) -> list[int]:
@@ -858,7 +1777,16 @@ class ItemTableTab(ttk.Frame):
             self.rows[slot]["item_id_2"] = 0
             self.rows[slot]["quantity"] = 0
             self.checked_slots.discard(slot)
-        self.selected_slot = None
+        self._suspend_pending = True
+        try:
+            self.selected_slot = None
+            self.slot_var.set("")
+            self.id_var.set("")
+            self.qty_var.set("")
+            self.sel_info_var.set("Select an item on the left to edit, or tick checkboxes to batch-edit.")
+        finally:
+            self._pending_edit = False
+            self._suspend_pending = False
         self.refresh_tree()
         self.app.update_status(f"Cleared {len(slots)} slot(s) in {self.title_name} (remember to Save).")
 
@@ -873,8 +1801,14 @@ class ItemTableTab(ttk.Frame):
                 "Tick checkboxes beside items (or Ctrl+Click / Shift+Click) first.",
             )
             return
+        updated = 0
+        skipped_keys = 0
         for slot in slots:
             row = self.rows[slot]
+            _hx, _name, cat = self.app.doc.lookup_item(row["item_id_1"])
+            if cat == "Key Items":
+                skipped_keys += 1
+                continue
             self.app.doc.write_item_slot(
                 self.start_offset,
                 self.slot_size,
@@ -884,6 +1818,7 @@ class ItemTableTab(ttk.Frame):
                 9999,
             )
             row["quantity"] = 9999
+            updated += 1
         y_top = self.tree.yview()[0]
         self.refresh_tree()
         self.tree.yview_moveto(y_top)
@@ -891,62 +1826,763 @@ class ItemTableTab(ttk.Frame):
         to_reselect = [str(s) for s in slots if str(s) in existing]
         if to_reselect and not self.checked_slots:
             self.tree.selection_set(to_reselect)
-        self.app.update_status(f"Maxed out {len(slots)} selected item(s) in {self.title_name} to 9999.")
+        skip_note = f" (skipped {skipped_keys} Key Item(s))" if skipped_keys else ""
+        self.app.update_status(f"Maxed out {updated} selected item(s) in {self.title_name} to 9999{skip_note}.")
 
     def _max_all(self) -> None:
         if not self.app.doc.data:
             return
+        cat_sel = self.cat_filter_var.get()
+        if cat_sel == "Key Items" or cat_sel == "Smithing Texts":
+            messagebox.showinfo("Skipped", "Key Items and Smithing Texts are not maxed to 9999.")
+            return
+        scope_label = (
+            f"visible '{cat_sel}' items"
+            if cat_sel != "All Categories"
+            else "non-Key items"
+        )
         if not messagebox.askyesno(
-            "Max Out All Items",
-            f"Set quantity to 9999 for all non-empty items in {self.title_name}?",
+            "Max Out Items",
+            f"Set quantity to 9999 for all {scope_label} in {self.title_name}?",
         ):
             return
+        visible_iids = {int(iid) for iid in self.tree.get_children()} if cat_sel != "All Categories" else None
         count = 0
         for row in self.rows:
-            if self.app.doc.is_known_item(row["item_id_1"]):
-                self.app.doc.write_item_slot(
-                    self.start_offset,
-                    self.slot_size,
-                    row["slot"],
-                    row["item_id_1"],
-                    row["item_id_2"],
-                    9999,
-                )
-                row["quantity"] = 9999
-                count += 1
+            if not self.app.doc.is_known_item(row["item_id_1"]):
+                continue
+            if visible_iids is not None and row["slot"] not in visible_iids:
+                continue
+            _hx, _name, cat = self.app.doc.lookup_item(row["item_id_1"])
+            if cat == "Key Items":
+                continue
+            self.app.doc.write_item_slot(
+                self.start_offset,
+                self.slot_size,
+                row["slot"],
+                row["item_id_1"],
+                row["item_id_2"],
+                9999,
+            )
+            row["quantity"] = 9999
+            count += 1
         self.refresh_tree()
-        self.app.update_status(f"Maxed out {count} items in {self.title_name} to 9999.")
+        if count == 0:
+            self.app.update_status(f"No eligible items found to max in {self.title_name}.")
+        else:
+            self.app.update_status(f"Maxed out {count} item(s) in {self.title_name} to 9999.")
 
-    def _add_item(self) -> None:
+    def _open_add_modal(self) -> None:
         if not self.app.doc.data:
             messagebox.showwarning("No Save Loaded", "Open a save file first.")
             return
-        chosen = self.add_combo.get().strip()
-        if " - " not in chosen:
-            messagebox.showerror("Invalid Item", "Pick an item from the dropdown list.")
-            return
-        item_hex = chosen.split(" - ", 1)[0].strip()
-        try:
-            id1 = int(swap_endian_hex(item_hex), 16)
-            qty = max(1, int(self.add_qty_var.get().strip()))
-        except ValueError:
-            messagebox.showerror("Invalid Input", "Enter a valid quantity.")
-            return
+        AddPickerModal(
+            self,
+            title=f"Add Item to {self.title_name}",
+            categories=[
+                "All Items & Mats",
+                "Smithing Materials",
+                "Smithing Texts",
+                "Usable Items",
+                "Key Items",
+                "Projectiles",
+            ],
+            items_provider=self.app.doc.filtered_consumable_dropdown,
+            mode="item",
+            on_add=self._add_item_from_modal,
+        )
+
+    def _add_item_from_modal(
+        self, chosen: str | list[str], qty: int, rarity: int, modal: tk.Toplevel
+    ) -> tuple[bool, str]:
+        if isinstance(chosen, list):
+            return self._add_items_batch(chosen, qty, rarity, modal)
+        item_hex = chosen.split(" - ", 1)[0].strip().upper()
+        info = self.app.doc.items_db.get(item_hex, {})
+        item_name = info.get("name", chosen.split(" - ", 1)[1])
+        item_type = info.get("type", "")
+        if self.app.doc.is_gear_type(item_type):
+            messagebox.showinfo(
+                "Use Gear Tabs",
+                f"{item_name} is {item_type}. Add gear on the Weapons, Armor, or Accessories & Cores tab.",
+                parent=modal,
+            )
+            return False, ""
+        is_smithing_text = item_name.lower().startswith("smithing text")
+        qty = 1 if is_smithing_text else max(1, min(0xFFFFFFFF, qty))
+        rarity = 3 if is_smithing_text else max(0, min(5, rarity))
+        id1 = int(swap_endian_hex(item_hex), 16)
+
+        existing = next((r for r in self.rows if r["item_id_1"] == id1), None)
+        if existing is not None:
+            if is_smithing_text or item_type == "Key Items":
+                messagebox.showinfo(
+                    "Already Present",
+                    f"{item_name} is already in {self.title_name} slot {existing['slot']}.",
+                    parent=modal,
+                )
+                return False, ""
+            new_qty = min(0xFFFFFFFF, existing["quantity"] + qty)
+            if not messagebox.askyesno(
+                "Merge Existing Stack?",
+                f"{item_name} already exists in {self.title_name} slot {existing['slot']} (Qty {existing['quantity']}).\n\n"
+                f"Increase its quantity to {new_qty}?",
+                parent=modal,
+            ):
+                return False, ""
+            self.app.doc.write_item_slot(
+                self.start_offset,
+                self.slot_size,
+                existing["slot"],
+                existing["item_id_1"],
+                existing["item_id_2"],
+                new_qty,
+            )
+            existing["quantity"] = new_qty
+            self.refresh_tree()
+            if str(existing["slot"]) in self.tree.get_children():
+                self.tree.selection_set(str(existing["slot"]))
+                self.tree.see(str(existing["slot"]))
+            msg = f"Updated {item_name} in {self.title_name} slot {existing['slot']} -> x{new_qty}."
+            self.app.update_status(msg)
+            return True, msg
 
         empty_row = next((r for r in self.rows if r["item_id_1"] == 0), None)
         if empty_row is None:
-            messagebox.showerror("Full", f"No empty slots remaining in {self.title_name}.")
-            return
-
+            messagebox.showerror("Full", f"No empty slots remaining in {self.title_name}.", parent=modal)
+            return False, ""
         slot = empty_row["slot"]
-        self.app.doc.write_item_slot(self.start_offset, self.slot_size, slot, id1, id1, qty)
+        self.app.doc.init_item_slot(
+            self.start_offset,
+            self.slot_size,
+            slot,
+            id1,
+            qty,
+            rarity=rarity,
+            is_smithing_text=is_smithing_text,
+        )
         empty_row["item_id_1"] = id1
         empty_row["item_id_2"] = id1
         empty_row["quantity"] = qty
         self.refresh_tree()
-        self.tree.selection_set(str(slot))
-        self.tree.see(str(slot))
-        self.app.update_status(f"Added {chosen.split(' - ', 1)[1]} x{qty} to {self.title_name} slot {slot}.")
+        if str(slot) in self.tree.get_children():
+            self.tree.selection_set(str(slot))
+            self.tree.see(str(slot))
+        msg = f"Added {item_name} x{qty} to {self.title_name} slot {slot}."
+        self.app.update_status(msg)
+        return True, msg
+
+    def _add_items_batch(
+        self, chosen_list: list[str], qty: int, rarity: int, modal: tk.Toplevel
+    ) -> tuple[bool, str]:
+        added = 0
+        merged = 0
+        skipped = 0
+        last_slot: int | None = None
+        full = False
+        existing_by_id = {r["item_id_1"]: r for r in self.rows if r["item_id_1"] != 0}
+        empty_iter = (r for r in self.rows if r["item_id_1"] == 0)
+
+        for chosen in chosen_list:
+            item_hex = chosen.split(" - ", 1)[0].strip().upper()
+            info = self.app.doc.items_db.get(item_hex, {})
+            item_name = info.get("name", chosen.split(" - ", 1)[1])
+            item_type = info.get("type", "")
+            if self.app.doc.is_gear_type(item_type):
+                skipped += 1
+                continue
+            is_smithing_text = item_name.lower().startswith("smithing text")
+            use_qty = 1 if is_smithing_text else max(1, min(0xFFFFFFFF, qty))
+            use_rarity = 3 if is_smithing_text else max(0, min(5, rarity))
+            id1 = int(swap_endian_hex(item_hex), 16)
+
+            existing = existing_by_id.get(id1)
+            if existing is not None:
+                if is_smithing_text or item_type == "Key Items":
+                    skipped += 1
+                    continue
+                new_qty = min(0xFFFFFFFF, existing["quantity"] + use_qty)
+                self.app.doc.write_item_slot(
+                    self.start_offset,
+                    self.slot_size,
+                    existing["slot"],
+                    existing["item_id_1"],
+                    existing["item_id_2"],
+                    new_qty,
+                )
+                existing["quantity"] = new_qty
+                merged += 1
+                last_slot = existing["slot"]
+                continue
+
+            empty_row = next(empty_iter, None)
+            if empty_row is None:
+                full = True
+                break
+            slot = empty_row["slot"]
+            self.app.doc.init_item_slot(
+                self.start_offset,
+                self.slot_size,
+                slot,
+                id1,
+                use_qty,
+                rarity=use_rarity,
+                is_smithing_text=is_smithing_text,
+            )
+            empty_row["item_id_1"] = id1
+            empty_row["item_id_2"] = id1
+            empty_row["quantity"] = use_qty
+            existing_by_id[id1] = empty_row
+            added += 1
+            last_slot = slot
+
+        if added or merged:
+            self.refresh_tree()
+            if last_slot is not None and str(last_slot) in self.tree.get_children():
+                self.tree.selection_set(str(last_slot))
+                self.tree.see(str(last_slot))
+
+        parts = [f"Added {added}"]
+        if merged:
+            parts.append(f"merged {merged}")
+        if skipped:
+            parts.append(f"skipped {skipped}")
+        msg = f"{', '.join(parts)} item(s) in {self.title_name}."
+        if full:
+            msg += " (Stopped: no empty slots left.)"
+            messagebox.showwarning("Full", msg, parent=modal)
+            if added == 0 and merged == 0:
+                return False, ""
+        elif added == 0 and merged == 0:
+            messagebox.showinfo("Nothing Added", f"All {skipped} selected item(s) were already present or skipped.", parent=modal)
+            return False, ""
+        self.app.update_status(msg)
+        return True, msg
+
+
+class GearTab(ttk.Frame):
+    """Reusable tab for Carried Gear (144B x 700) and Storehouse Gear (136B x 4000)."""
+
+    def __init__(
+        self,
+        parent: ttk.Notebook,
+        app: "Nioh2ModernApp",
+        title: str,
+        allowed_types: list[str],
+        add_categories: list[str],
+        show_yokai_gauge: bool = False,
+        show_fam: bool = True,
+        show_category_col: bool = False,
+        show_rarity: bool = True,
+        start_offset: int = WEAPON_START,
+        slot_size: int = WEAPON_SIZE,
+        slot_count: int = WEAPON_SLOTS,
+        backing_attr: str = "weapons",
+    ) -> None:
+        super().__init__(parent, style="Bg.TFrame")
+        self.app = app
+        self.title_name = title
+        self.allowed_types = set(allowed_types)
+        self.add_categories = add_categories
+        self.show_yokai_gauge = show_yokai_gauge
+        self.show_fam = show_fam
+        self.show_category_col = show_category_col
+        self.show_rarity = show_rarity
+        self.start_offset = start_offset
+        self.slot_size = slot_size
+        self.slot_count = slot_count
+        self.backing_attr = backing_attr
+
+        self.selected_slot: int | None = None
+        self._pending_edit: bool = False
+        self._suspend_pending: bool = False
+        self.current_effect_scope: str = title if title in EFFECT_EXCLUDE_RULES else "All Effects"
+        self.filter_var = tk.StringVar()
+        self.cat_filter_var = tk.StringVar(value="All Categories")
+        self._sort_col = "slot"
+        self._sort_desc = False
+        self._build_ui()
+
+    def _gear_list(self) -> list[dict[str, Any]]:
+        return getattr(self.app, self.backing_attr)
+
+    def _build_ui(self) -> None:
+        bar = ttk.Frame(self, style="Surface.TFrame", padding=(12, 10))
+        bar.pack(fill="x", padx=12, pady=(12, 8))
+
+        ttk.Label(bar, text="Search:", style="SurfaceMuted.TLabel").pack(side="left", padx=(0, 6))
+        self.search_entry = ttk.Entry(bar, textvariable=self.filter_var, width=24, style="Modern.TEntry")
+        self.search_entry.pack(side="left", padx=(0, 4))
+        self.search_entry.bind("<KeyRelease>", lambda e: schedule_debounce(self, "_search_job", self.refresh_tree, e))
+        ttk.Button(
+            bar,
+            text="×",
+            style="Ghost.TButton",
+            width=2,
+            command=lambda: (self.filter_var.set(""), self.refresh_tree()),
+        ).pack(side="left", padx=(0, 8))
+
+        if self.show_category_col:
+            ttk.Label(bar, text="Filter:", style="SurfaceMuted.TLabel").pack(side="left", padx=(0, 6))
+            self.cat_filter_combo = ttk.Combobox(
+                bar,
+                textvariable=self.cat_filter_var,
+                state="readonly",
+                values=["All Categories"] + sorted(self.allowed_types),
+                width=20,
+            )
+            self.cat_filter_combo.pack(side="left", padx=(0, 6))
+            self.cat_filter_combo.bind("<<ComboboxSelected>>", lambda _e: self.refresh_tree())
+
+        ttk.Button(
+            bar,
+            text="Clear",
+            style="Ghost.TButton",
+            command=self._clear_filter,
+        ).pack(side="left", padx=(0, 12))
+
+        self.count_var = tk.StringVar(value="0 items")
+        ttk.Label(bar, textvariable=self.count_var, style="Badge.TLabel").pack(side="left")
+
+        ttk.Button(
+            bar,
+            text=f"+ Add {self.title_name}...",
+            style="Accent.TButton",
+            command=self._open_add_modal,
+        ).pack(side="right")
+
+        body = ttk.Frame(self, style="Bg.TFrame")
+        body.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        body.columnconfigure(0, weight=3)
+        body.columnconfigure(1, weight=2)
+        body.rowconfigure(0, weight=1)
+
+        left = ttk.Frame(body, style="Card.TFrame", padding=10)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        left.rowconfigure(0, weight=1)
+        left.columnconfigure(0, weight=1)
+
+        col_defs: list[tuple[str, str, int]] = [
+            ("slot", "Slot", 48),
+            ("id", "ID", 62),
+            ("name", "Name", 220),
+        ]
+        if self.show_category_col:
+            col_defs.append(("type", "Category", 130))
+        col_defs.extend([("level", "Lv", 48), ("higher_mod", "+Val", 50)])
+        if self.show_rarity:
+            col_defs.append(("tier", "Rarity", 52))
+        if self.show_fam:
+            col_defs.append(("fam", "Fam", 68))
+
+        self.tree = ttk.Treeview(
+            left,
+            columns=[c[0] for c in col_defs],
+            show="headings",
+            style="Modern.Treeview",
+        )
+        for col, title, w in col_defs:
+            self.tree.heading(col, text=title, command=lambda c=col: self._sort_by(c))
+            self.tree.column(col, width=w, anchor="w" if col in ("name", "type") else "center")
+        self.tree.tag_configure("even", background=COLORS["input"])
+        self.tree.tag_configure("odd", background=COLORS["row_alt"])
+        for r_idx, r_col in RARITY_COLORS.items():
+            self.tree.tag_configure(f"rarity_{r_idx}", foreground=r_col)
+        vsb = ttk.Scrollbar(left, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=vsb.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        vsb.grid(row=0, column=1, sticky="ns")
+        self.tree.bind("<<TreeviewSelect>>", self._on_select)
+
+        right_outer = ttk.Frame(body, style="Card.TFrame")
+        right_outer.grid(row=0, column=1, sticky="nsew")
+        right = self.app._make_scrollable_panel(right_outer)
+        ttk.Label(right, text=f"{self.title_name} Editor", style="CardTitle.TLabel").pack(anchor="w", pady=(0, 8))
+
+        props = ttk.Frame(right, style="Card.TFrame")
+        props.pack(fill="x")
+        self.vars: dict[str, tk.StringVar] = {}
+        fields: list[tuple[str, str]] = [
+            ("item_id_1", "Item ID (Hex)"),
+            ("level", "Level"),
+            ("level_start", "Base Level"),
+            ("higher_mod", "+ Value"),
+        ]
+        if self.show_rarity:
+            fields.append(("tier", "Rarity (0-5)"))
+        if self.show_fam:
+            fields.append(("fam", "Familiarity"))
+        if self.show_yokai_gauge:
+            fields.append(("yokai_gauge", "Yokai Gauge"))
+        fields.append(("attempts", "Attempts"))
+
+        for idx, (key, label) in enumerate(fields):
+            r, c = divmod(idx, 2)
+            ttk.Label(props, text=label, style="Field.TLabel").grid(row=r, column=c * 2, sticky="w", padx=(0, 6), pady=4)
+            var = tk.StringVar()
+            self.vars[key] = var
+            ttk.Entry(props, textvariable=var, width=12, style="Modern.TEntry").grid(
+                row=r, column=c * 2 + 1, sticky="ew", padx=(0, 12), pady=4
+            )
+        props.columnconfigure(1, weight=1)
+        props.columnconfigure(3, weight=1)
+
+        ttk.Label(right, text="Effects (#1 Locked Header, #2-#7 Editable)", style="CardTitle.TLabel").pack(
+            anchor="w", pady=(12, 6)
+        )
+        eff_frame = ttk.Frame(right, style="Card.TFrame")
+        eff_frame.pack(fill="x")
+        self.eff_combos: list[SearchableCombo] = []
+        self.eff_mags: list[tk.StringVar] = []
+        self.app._build_effect_rows(
+            eff_frame,
+            self.eff_combos,
+            self.eff_mags,
+            lock_first=True,
+            effect_scope=lambda: self.current_effect_scope,
+        )
+        for var in self.vars.values():
+            var.trace_add("write", self._mark_pending)
+        for i in range(1, 7):
+            self.eff_combos[i]._cb_var.trace_add("write", self._mark_pending)
+            self.eff_mags[i].trace_add("write", self._mark_pending)
+        ttk.Label(
+            right,
+            text="Value guide: %/decimal caps use x10 (80 = 8.0%)  •  Grades: 0=D-, 6=B-, 11=A+, 14=AA+  •  Integers: 1:1",
+            style="Muted.TLabel",
+            wraplength=420,
+        ).pack(anchor="w", pady=(6, 0))
+
+        btns = ttk.Frame(right, style="Card.TFrame")
+        btns.pack(fill="x", pady=(14, 0))
+        ttk.Button(btns, text="Apply Changes", style="Accent.TButton", command=self._apply).pack(side="left", padx=(0, 8))
+        ttk.Button(btns, text="Delete Item", style="Danger.TButton", command=self._delete).pack(side="left")
+
+    def _clear_filter(self) -> None:
+        self.filter_var.set("")
+        self.cat_filter_var.set("All Categories")
+        self.refresh_tree()
+
+    def _mark_pending(self, *_args: Any) -> None:
+        if not self._suspend_pending and self.selected_slot is not None:
+            self._pending_edit = True
+
+    def _clear_editor_fields(self) -> None:
+        self._suspend_pending = True
+        try:
+            self.selected_slot = None
+            for var in self.vars.values():
+                var.set("")
+            for cb, mv in zip(self.eff_combos, self.eff_mags):
+                cb.set("")
+                mv.set("")
+        finally:
+            self._pending_edit = False
+            self._suspend_pending = False
+
+    def reload(self) -> None:
+        self.filter_var.set("")
+        self.cat_filter_var.set("All Categories")
+        self._clear_editor_fields()
+        self.refresh_tree()
+
+    def _sort_by(self, col: str) -> None:
+        if self._sort_col == col:
+            self._sort_desc = not self._sort_desc
+        else:
+            self._sort_col = col
+            self._sort_desc = False
+        self.refresh_tree()
+
+    def refresh_tree(self) -> None:
+        self.tree.delete(*self.tree.get_children())
+        q = self.filter_var.get().strip().lower()
+        cat_sel = self.cat_filter_var.get()
+        rows: list[tuple[dict[str, Any], str, str, str]] = []
+        total_cat = 0
+        for w in self._gear_list():
+            if not self.app.doc.is_known_item(w["item_id_1"]):
+                continue
+            hx, name, cat = self.app.doc.lookup_item(w["item_id_1"])
+            if cat not in self.allowed_types:
+                continue
+            total_cat += 1
+            if cat_sel != "All Categories" and cat != cat_sel:
+                continue
+            if q and q not in name.lower() and q not in hx.lower() and q not in cat.lower():
+                continue
+            rows.append((w, hx, name, cat))
+
+        key_funcs = {
+            "slot": lambda x: x[0]["slot"],
+            "id": lambda x: x[1],
+            "name": lambda x: x[2].lower(),
+            "type": lambda x: x[3].lower(),
+            "level": lambda x: x[0]["level"],
+            "higher_mod": lambda x: x[0]["higher_mod"],
+            "tier": lambda x: x[0]["tier"],
+            "fam": lambda x: x[0]["fam"],
+        }
+        rows.sort(key=key_funcs.get(self._sort_col, key_funcs["slot"]), reverse=self._sort_desc)
+        for idx, (w, hx, name, cat) in enumerate(rows):
+            vals: list[Any] = [w["slot"], hx, name]
+            if self.show_category_col:
+                vals.append(cat)
+            vals.extend([w["level"], w["higher_mod"]])
+            if self.show_rarity:
+                vals.append(w["tier"])
+            if self.show_fam:
+                vals.append(w["fam"])
+            tag = "even" if idx % 2 == 0 else "odd"
+            if self.show_rarity:
+                r_tag = f"rarity_{max(0, min(5, int(w['tier'])))}"
+                self.tree.insert("", "end", iid=str(w["slot"]), values=vals, tags=(tag, r_tag))
+            else:
+                self.tree.insert("", "end", iid=str(w["slot"]), values=vals, tags=(tag,))
+        self.count_var.set(f"{len(rows)} shown / {total_cat} items ({self.slot_count} slots)")
+
+    def _on_select(self, _ev: tk.Event) -> None:
+        sel = self.tree.selection()
+        if not sel:
+            return
+        slot = int(sel[0])
+        self._suspend_pending = True
+        try:
+            self.selected_slot = slot
+            w = self._gear_list()[slot]
+            if self.title_name == "Storehouse Gear":
+                _, _, cat = self.app.doc.lookup_item(w["item_id_1"])
+                if cat == "Weapon":
+                    scope = "Weapons"
+                elif cat.startswith("Armor"):
+                    scope = "Armor"
+                elif cat == "Accessory":
+                    scope = "Accessories"
+                elif cat == "Soul Core":
+                    scope = "Soul Cores"
+                else:
+                    scope = "All Effects"
+                if scope != self.current_effect_scope:
+                    self.current_effect_scope = scope
+                    scoped_vals = filter_effects_for_scope(self.app.doc.effect_dropdown, scope)
+                    for cb in self.eff_combos[1:]:
+                        cb.set_all_values(scoped_vals)
+            for k, var in self.vars.items():
+                if k == "item_id_1":
+                    var.set(swap_endian_hex(f"{w[k]:04X}"))
+                else:
+                    var.set(str(w[k]))
+            for i in range(7):
+                eff = w["effects"][i]
+                if i == 0:
+                    if eff["id"] == 0xFFFFFFFF:
+                        self.eff_combos[i].set("FFFFFFFF - Empty (Locked)")
+                    else:
+                        self.eff_combos[i].set(f"0x{eff['id']:08X} (Locked Header)")
+                elif eff["id"] == 0xFFFFFFFF:
+                    self.eff_combos[i].set("FFFFFFFF - Empty")
+                else:
+                    hx = f"{eff['id']:08X}"[-4:]
+                    match = self.app.doc.effect_dropdown_by_id.get(hx, "")
+                    self.eff_combos[i].set(match or f"{eff['id']:08X}")
+                self.eff_mags[i].set(str(eff["mag"]))
+        finally:
+            self._pending_edit = False
+            self._suspend_pending = False
+
+    def _apply(self) -> None:
+        if self.selected_slot is None:
+            return
+        gear_list = self._gear_list()
+        w = gear_list[self.selected_slot]
+        updated = dict(w)
+        updated["effects"] = [dict(e) for e in w["effects"]]
+        bounds = {
+            "item_id_1": 0xFFFF,
+            "level": 0xFFFF,
+            "level_start": 0xFFFF,
+            "higher_mod": 0xFFFF,
+            "tier": 0xFF,
+            "fam": 0xFFFFFFFF,
+            "yokai_gauge": 0xFFFF,
+            "attempts": 0xFFFF,
+        }
+        try:
+            for k, var in self.vars.items():
+                if k == "item_id_1":
+                    val = int(swap_endian_hex(var.get()), 16)
+                    updated["item_id_1"] = val
+                    if val != w["item_id_1"]:
+                        updated["item_id_2"] = val
+                else:
+                    val = int(var.get().strip())
+                    if val < 0 or val > bounds[k]:
+                        raise ValueError(f"{k} must be between 0 and {bounds[k]}")
+                    updated[k] = val
+            # Slot #1 (index 0) is locked; preserve it untouched and apply #2..#7
+            for i in range(1, 7):
+                chosen = self.eff_combos[i].get().strip()
+                hex_part = chosen.split(" - ", 1)[0].strip().upper()
+                if not hex_part or hex_part in ("FFFF", "FFFFFFFF"):
+                    updated["effects"][i]["id"] = 0xFFFFFFFF
+                    updated["effects"][i]["mag"] = 0
+                    updated["effects"][i]["f1"] = 0
+                    updated["effects"][i]["f2"] = 0
+                else:
+                    eid = int(hex_part, 16)
+                    if eid < 0 or eid > 0xFFFFFFFF:
+                        raise ValueError(f"Effect #{i+1} ID out of range")
+                    mag = int(self.eff_mags[i].get().strip() or "0")
+                    if mag < 0 or mag > 0xFFFFFFFF:
+                        raise ValueError(f"Effect #{i+1} magnitude must be 0..{0xFFFFFFFF}")
+                    updated["effects"][i]["id"] = eid
+                    updated["effects"][i]["mag"] = mag
+                    if updated["effects"][i]["f1"] == 0 and updated["effects"][i]["f2"] == 0:
+                        updated["effects"][i]["f1"] = 8000
+                        updated["effects"][i]["f2"] = 2
+            imbue_slots = validate_no_duplicate_effects(self.app.doc.effects_by_id, updated["effects"], start_idx=1)
+            if len(imbue_slots) > 1:
+                summary = ", ".join(f"#{s}: {n}" for s, n in imbue_slots)
+                if not messagebox.askyesno(
+                    "Multiple Imbue Effects",
+                    f"Multiple Imbue effects selected ({summary}).\n\n"
+                    "Nioh 2 weapons normally only allow one Imbue element and may re-roll conflicting slots.\nApply anyway?",
+                ):
+                    return
+            self.app.doc.write_gear_slot(updated, self.start_offset, self.slot_size)
+        except ValueError as exc:
+            messagebox.showerror("Invalid Input", f"Invalid value: {exc}")
+            return
+        gear_list[self.selected_slot] = updated
+        self.app.refresh_gear_tabs(self.backing_attr)
+        if str(updated["slot"]) in self.tree.get_children():
+            self.tree.selection_set(str(updated["slot"]))
+            self._pending_edit = False
+        else:
+            self._clear_editor_fields()
+        self.app.update_status(f"Updated {self.title_name} slot {updated['slot']} (remember to Save).")
+
+    def _delete(self) -> None:
+        if self.selected_slot is None:
+            return
+        if not messagebox.askyesno("Confirm", f"Delete {self.title_name} slot {self.selected_slot}?"):
+            return
+        slot = self.selected_slot
+        gear_list = self._gear_list()
+        self.app.doc.clear_gear_slot(slot, self.start_offset, self.slot_size)
+        gear_list[slot]["item_id_1"] = 0
+        gear_list[slot]["item_id_2"] = 0
+        gear_list[slot]["quantity"] = 0
+        self._clear_editor_fields()
+        self.refresh_tree()
+        self.app.update_status(f"Deleted {self.title_name} slot {slot} cleanly (remember to Save).")
+
+    def _open_add_modal(self) -> None:
+        if not self.app.doc.data:
+            messagebox.showwarning("No Save Loaded", "Open a save file first.")
+            return
+        AddPickerModal(
+            self,
+            title=f"Add {self.title_name}",
+            categories=self.add_categories,
+            items_provider=self.app.doc.filtered_gear_dropdown,
+            mode="gear",
+            on_add=self._add_from_modal,
+            show_rarity=self.show_rarity,
+        )
+
+    def _add_from_modal(
+        self, chosen: str | list[str], level: int, rarity: int, modal: tk.Toplevel
+    ) -> tuple[bool, str]:
+        if isinstance(chosen, list):
+            return self._add_gear_batch(chosen, level, rarity, modal)
+        item_hex = chosen.split(" - ", 1)[0].strip().upper()
+        info = self.app.doc.items_db.get(item_hex, {})
+        item_name = info.get("name", chosen.split(" - ", 1)[1])
+        item_type = info.get("type", "")
+        if item_type not in self.allowed_types:
+            messagebox.showerror("Invalid Type", f"{item_name} ({item_type}) belongs on another tab.", parent=modal)
+            return False, ""
+        level = max(1, min(65535, level))
+        rarity = max(0, min(5, rarity))
+        gear_list = self._gear_list()
+        empty_slot = next((w["slot"] for w in gear_list if w["item_id_1"] == 0), None)
+        if empty_slot is None:
+            messagebox.showerror("Full", f"No empty slots remaining in {self.title_name} ({self.slot_count} slots).", parent=modal)
+            return False, ""
+        id1 = int(swap_endian_hex(item_hex), 16)
+        created = self.app.doc.init_gear_slot(
+            empty_slot,
+            id1,
+            level,
+            rarity,
+            item_type,
+            start=self.start_offset,
+            size=self.slot_size,
+        )
+        gear_list[empty_slot] = created
+        self.refresh_tree()
+        if str(empty_slot) in self.tree.get_children():
+            self.tree.selection_set(str(empty_slot))
+            self.tree.see(str(empty_slot))
+        msg = f"Added {item_name} (Lv {level}, Rarity {rarity}) to {self.title_name} slot {empty_slot}."
+        self.app.update_status(msg)
+        return True, msg
+
+    def _add_gear_batch(
+        self, chosen_list: list[str], level: int, rarity: int, modal: tk.Toplevel
+    ) -> tuple[bool, str]:
+        level = max(1, min(65535, level))
+        rarity = max(0, min(5, rarity))
+        gear_list = self._gear_list()
+        empty_iter = (w["slot"] for w in gear_list if w["item_id_1"] == 0)
+        added = 0
+        skipped = 0
+        last_slot: int | None = None
+        full = False
+
+        for chosen in chosen_list:
+            item_hex = chosen.split(" - ", 1)[0].strip().upper()
+            info = self.app.doc.items_db.get(item_hex, {})
+            item_type = info.get("type", "")
+            if item_type not in self.allowed_types:
+                skipped += 1
+                continue
+            empty_slot = next(empty_iter, None)
+            if empty_slot is None:
+                full = True
+                break
+            id1 = int(swap_endian_hex(item_hex), 16)
+            created = self.app.doc.init_gear_slot(
+                empty_slot,
+                id1,
+                level,
+                rarity,
+                item_type,
+                start=self.start_offset,
+                size=self.slot_size,
+            )
+            gear_list[empty_slot] = created
+            added += 1
+            last_slot = empty_slot
+
+        if added:
+            self.refresh_tree()
+            if last_slot is not None and str(last_slot) in self.tree.get_children():
+                self.tree.selection_set(str(last_slot))
+                self.tree.see(str(last_slot))
+
+        msg = f"Added {added} gear item(s) (Lv {level}, Rarity {rarity}) to {self.title_name}" + (f" (skipped {skipped})." if skipped else ".")
+        if full:
+            msg += " (Stopped: no empty slots left.)"
+            messagebox.showwarning("Full", msg, parent=modal)
+            if added == 0:
+                return False, ""
+        elif added == 0:
+            messagebox.showinfo("Nothing Added", f"All {skipped} selected entry/entries belong on another tab.", parent=modal)
+            return False, ""
+        self.app.update_status(msg)
+        return True, msg
 
 
 class Nioh2ModernApp:
@@ -962,9 +2598,14 @@ class Nioh2ModernApp:
         self.base_dir = Path(__file__).resolve().parent
         self.doc = SaveDocument(self.base_dir)
         self.weapons: list[dict[str, Any]] = []
+        self.storehouse_gear: list[dict[str, Any]] = []
         self.scrolls: list[dict[str, Any]] = []
-        self.selected_weapon_slot: int | None = None
         self.selected_scroll_slot: int | None = None
+        self._pending_skills_edit: bool = False
+        self._pending_stats_edit: bool = False
+        self._suspend_stats_trace: bool = False
+        self._pending_scroll_edit: bool = False
+        self._suspend_scroll_trace: bool = False
 
         self._configure_styles()
         self._build_header()
@@ -990,9 +2631,13 @@ class Nioh2ModernApp:
 
         def _bind_wheel(_e: tk.Event) -> None:
             canvas.bind_all("<MouseWheel>", _on_mousewheel)
+            canvas.bind_all("<Prior>", lambda _ev: canvas.yview_scroll(-1, "pages"))
+            canvas.bind_all("<Next>", lambda _ev: canvas.yview_scroll(1, "pages"))
 
         def _unbind_wheel(_e: tk.Event) -> None:
             canvas.unbind_all("<MouseWheel>")
+            canvas.unbind_all("<Prior>")
+            canvas.unbind_all("<Next>")
 
         inner.bind("<Enter>", _bind_wheel)
         inner.bind("<Leave>", _unbind_wheel)
@@ -1004,7 +2649,7 @@ class Nioh2ModernApp:
 
     def _build_empty_overlay(self) -> None:
         self.empty_overlay = ttk.Frame(self.root, style="Bg.TFrame")
-        self.empty_overlay.place(in_=self.notebook, relx=0, rely=0, relwidth=1, relheight=1)
+        self.empty_overlay.place(in_=self.workspace_frame, relx=0, rely=0, relwidth=1, relheight=1)
 
         card = ttk.Frame(self.empty_overlay, style="Card.TFrame", padding=32)
         card.place(relx=0.5, rely=0.45, anchor="center")
@@ -1014,7 +2659,7 @@ class Nioh2ModernApp:
         ttk.Label(
             card,
             text="Open a decrypted PS4 (APP.BIN) or PC (SAVEDATA.BIN) save to edit\n"
-            "your Storehouse, Inventory, Weapons, Scrolls, and Character Stats.",
+            "Storehouse, Inventory, Weapons, Armor, Accessories & Cores, Scrolls, Stats, and Skill Points.",
             style="Muted.TLabel",
             justify="center",
         ).pack(pady=(0, 18))
@@ -1038,22 +2683,61 @@ class Nioh2ModernApp:
     def _focus_search(self) -> None:
         if not self.doc.data:
             return
-        tab = self.notebook.select()
-        target = None
-        if tab == str(self.storehouse_tab):
-            target = self.storehouse_tab.search_entry
-        elif tab == str(self.inventory_tab):
-            target = self.inventory_tab.search_entry
-        elif tab == str(self.weapons_tab):
-            target = self.weapon_search_entry
-        elif tab == str(self.scrolls_tab):
-            target = self.scroll_search_entry
+        target_map = {
+            "storehouse": self.storehouse_tab.search_entry,
+            "storehouse_gear": self.storehouse_gear_tab.search_entry,
+            "inventory": self.inventory_tab.search_entry,
+            "weapons": self.weapons_tab.search_entry,
+            "armor": self.armor_tab.search_entry,
+            "accessories": self.accessories_tab.search_entry,
+            "soul_cores": self.soul_cores_tab.search_entry,
+            "scrolls": self.scroll_search_entry,
+        }
+        target = target_map.get(self._active_page)
         if target is not None:
             target.focus_set()
-            target.selection_range(0, tk.END)
+            target.select_range(0, tk.END)
+
+    def _pending_edit_entries(self) -> list[tuple[str, Any, Any]]:
+        """Return [(label, apply_fn, is_pending_fn)] for tabs with unapplied edits."""
+        tabs: list[tuple[str, Any, Any]] = [
+            ("Inventory", self.inventory_tab._apply_edit, lambda: self.inventory_tab._pending_edit),
+            ("Storehouse", self.storehouse_tab._apply_edit, lambda: self.storehouse_tab._pending_edit),
+            ("Weapons", self.weapons_tab._apply, lambda: self.weapons_tab._pending_edit),
+            ("Armor", self.armor_tab._apply, lambda: self.armor_tab._pending_edit),
+            ("Accessories", self.accessories_tab._apply, lambda: self.accessories_tab._pending_edit),
+            ("Soul Cores", self.soul_cores_tab._apply, lambda: self.soul_cores_tab._pending_edit),
+            ("Storehouse Gear", self.storehouse_gear_tab._apply, lambda: self.storehouse_gear_tab._pending_edit),
+            ("Scrolls", self._apply_scroll, lambda: self._pending_scroll_edit),
+            ("Character Stats", self._apply_stats, lambda: self._pending_stats_edit),
+            ("Skill Points", self._apply_skills, lambda: self._pending_skills_edit),
+        ]
+        return [(lbl, fn, chk) for lbl, fn, chk in tabs if chk()]
+
+    def _has_any_pending_edits(self) -> bool:
+        return bool(self._pending_edit_entries())
+
+    def _check_pending_edits_before_save(self) -> bool:
+        pending = self._pending_edit_entries()
+        if not pending:
+            return True
+        names = ", ".join(lbl for lbl, _, _ in pending)
+        ans = messagebox.askyesnocancel(
+            "Unapplied Changes",
+            f"You have unapplied changes in: {names}.\n\n"
+            "Apply them before saving?",
+        )
+        if ans is None:
+            return False
+        if ans is True:
+            for _lbl, fn, chk in pending:
+                fn()
+                if chk():
+                    return False
+        return True
 
     def _confirm_discard_if_dirty(self) -> bool:
-        if not self.doc.dirty:
+        if not self.doc.dirty and not self._has_any_pending_edits():
             return True
         ans = messagebox.askyesnocancel(
             "Unsaved Changes",
@@ -1063,7 +2747,7 @@ class Nioh2ModernApp:
             return False
         if ans is True:
             self._save_current()
-            return not self.doc.dirty
+            return not self.doc.dirty and not self._has_any_pending_edits()
         return True
 
     def _on_close(self) -> None:
@@ -1074,7 +2758,11 @@ class Nioh2ModernApp:
         self.root.option_add("*TCombobox*Listbox.background", COLORS["input"])
         self.root.option_add("*TCombobox*Listbox.foreground", COLORS["text"])
         self.root.option_add("*TCombobox*Listbox.selectBackground", COLORS["selection"])
-        self.root.option_add("*TCombobox*Listbox.selectForeground", COLORS["text"])
+        self.root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
+        self.root.option_add("*Listbox.background", COLORS["input"])
+        self.root.option_add("*Listbox.foreground", COLORS["text"])
+        self.root.option_add("*Listbox.selectBackground", COLORS["selection"])
+        self.root.option_add("*Listbox.selectForeground", "#ffffff")
 
         style = ttk.Style(self.root)
         style.theme_use("clam")
@@ -1087,28 +2775,58 @@ class Nioh2ModernApp:
         style.configure("Header.TLabel", background=COLORS["surface"], foreground=COLORS["text"], font=("Segoe UI Semibold", 15))
         style.configure("SubHeader.TLabel", background=COLORS["surface"], foreground=COLORS["muted"], font=("Segoe UI", 9))
         style.configure("CardTitle.TLabel", background=COLORS["card"], foreground=COLORS["text"], font=("Segoe UI Semibold", 11))
-        style.configure("Field.TLabel", background=COLORS["card"], foreground=COLORS["text"], font=("Segoe UI", 9))
+        style.configure("Field.TLabel", background=COLORS["card"], foreground=COLORS["text"], font=("Segoe UI", 10))
         style.configure("Muted.TLabel", background=COLORS["card"], foreground=COLORS["muted"], font=("Segoe UI", 9))
         style.configure("SurfaceMuted.TLabel", background=COLORS["surface"], foreground=COLORS["muted"], font=("Segoe UI", 9))
+        style.configure("NavGroup.TLabel", background=COLORS["surface"], foreground="#64748b", font=("Segoe UI Semibold", 8))
         style.configure("Badge.TLabel", background=COLORS["card_alt"], foreground=COLORS["badge_fg"], font=("Segoe UI Semibold", 9), padding=(8, 3))
+        style.configure("DirtyPill.TLabel", background="#3b2606", foreground=COLORS["warning"], font=("Segoe UI Semibold", 9), padding=(10, 4))
+        style.configure("OkPill.TLabel", background="#092e22", foreground="#6ee7b7", font=("Segoe UI Semibold", 9), padding=(10, 4))
         style.configure("Status.TLabel", background=COLORS["surface"], foreground=COLORS["muted"], font=("Segoe UI", 9))
         style.configure("StatusDirty.TLabel", background=COLORS["surface"], foreground=COLORS["warning"], font=("Segoe UI Semibold", 9))
         style.configure("StatusOk.TLabel", background=COLORS["surface"], foreground=COLORS["success"], font=("Segoe UI Semibold", 9))
 
         style.configure(
+            "Card.TCheckbutton",
+            background=COLORS["card"],
+            foreground=COLORS["text"],
+            font=("Segoe UI", 10),
+        )
+        style.map(
+            "Card.TCheckbutton",
+            background=[("active", COLORS["card"])],
+            foreground=[("active", "#ffffff")],
+        )
+
+        style.configure(
             "Modern.TEntry",
             fieldbackground=COLORS["input"],
+            background=COLORS["input"],
             foreground=COLORS["text"],
-            insertcolor=COLORS["text"],
+            insertcolor="#ffffff",
+            selectbackground=COLORS["selection"],
+            selectforeground="#ffffff",
             bordercolor=COLORS["border"],
             lightcolor=COLORS["border"],
             darkcolor=COLORS["border"],
+            font=("Segoe UI", 10),
             padding=5,
         )
         style.map(
             "Modern.TEntry",
-            fieldbackground=[("readonly", COLORS["card_alt"])],
+            fieldbackground=[
+                ("readonly", COLORS["input_readonly"]),
+                ("disabled", COLORS["input_readonly"]),
+                ("focus", COLORS["input"]),
+            ],
+            foreground=[
+                ("readonly", COLORS["text_readonly"]),
+                ("disabled", COLORS["muted"]),
+                ("focus", "#ffffff"),
+            ],
             bordercolor=[("focus", COLORS["badge_fg"])],
+            selectbackground=[("focus", COLORS["selection"]), ("!focus", COLORS["selection"])],
+            selectforeground=[("focus", "#ffffff"), ("!focus", "#ffffff")],
         )
 
         style.configure(
@@ -1117,10 +2835,45 @@ class Nioh2ModernApp:
             background=COLORS["card_alt"],
             foreground=COLORS["text"],
             arrowcolor=COLORS["text"],
+            insertcolor="#ffffff",
+            selectbackground=COLORS["selection"],
+            selectforeground="#ffffff",
             bordercolor=COLORS["border"],
+            lightcolor=COLORS["border"],
+            darkcolor=COLORS["border"],
             padding=4,
         )
-        style.map("TCombobox", bordercolor=[("focus", COLORS["badge_fg"])])
+        style.map(
+            "TCombobox",
+            fieldbackground=[
+                ("readonly", COLORS["input"]),
+                ("disabled", COLORS["input_readonly"]),
+                ("active", COLORS["input"]),
+                ("focus", COLORS["input"]),
+            ],
+            background=[
+                ("readonly", COLORS["card_alt"]),
+                ("active", COLORS["selection"]),
+            ],
+            foreground=[
+                ("readonly", COLORS["text"]),
+                ("disabled", COLORS["muted"]),
+                ("active", "#ffffff"),
+                ("focus", "#ffffff"),
+            ],
+            selectbackground=[
+                ("readonly", COLORS["input"]),
+                ("focus", COLORS["selection"]),
+                ("!focus", COLORS["selection"]),
+            ],
+            selectforeground=[
+                ("readonly", COLORS["text"]),
+                ("focus", "#ffffff"),
+                ("!focus", "#ffffff"),
+            ],
+            bordercolor=[("focus", COLORS["badge_fg"])],
+            arrowcolor=[("active", "#ffffff"), ("disabled", COLORS["muted"])],
+        )
 
         style.configure(
             "Accent.TButton",
@@ -1141,8 +2894,8 @@ class Nioh2ModernApp:
         style.configure(
             "Success.TButton",
             background=COLORS["success"],
-            foreground="#071a12",
-            font=("Segoe UI Semibold", 9),
+            foreground="#ffffff",
+            font=("Segoe UI Semibold", 10),
             borderwidth=1,
             bordercolor=COLORS["success"],
             focuscolor="#ffffff",
@@ -1158,7 +2911,7 @@ class Nioh2ModernApp:
             "Danger.TButton",
             background=COLORS["danger"],
             foreground="#ffffff",
-            font=("Segoe UI Semibold", 9),
+            font=("Segoe UI Semibold", 10),
             borderwidth=1,
             bordercolor=COLORS["danger"],
             focuscolor="#fecaca",
@@ -1186,13 +2939,43 @@ class Nioh2ModernApp:
             bordercolor=[("focus", COLORS["badge_fg"])],
         )
 
+        style.configure(
+            "Nav.TButton",
+            background="#192230",
+            foreground="#cbd5e1",
+            font=("Segoe UI", 10),
+            borderwidth=0,
+            anchor="w",
+            padding=(10, 7),
+        )
+        style.map(
+            "Nav.TButton",
+            background=[("active", COLORS["card_alt"])],
+            foreground=[("active", "#ffffff")],
+        )
+        style.configure(
+            "NavActive.TButton",
+            background=COLORS["card_alt"],
+            foreground="#ffffff",
+            font=("Segoe UI Semibold", 10),
+            borderwidth=1,
+            bordercolor=COLORS["accent"],
+            anchor="w",
+            padding=(11, 7),
+        )
+        style.map(
+            "NavActive.TButton",
+            background=[("active", COLORS["card_alt"])],
+            foreground=[("active", "#ffffff")],
+        )
+
         style.configure("Modern.TNotebook", background=COLORS["bg"], darkcolor=COLORS["bg"], lightcolor=COLORS["bg"], borderwidth=0, tabmargins=(14, 10, 14, 0))
         style.configure(
             "Modern.TNotebook.Tab",
             background=COLORS["surface"],
             foreground=COLORS["muted"],
-            font=("Segoe UI Semibold", 10),
-            padding=(20, 10),
+            font=("Segoe UI Semibold", 9),
+            padding=(13, 10),
             borderwidth=0,
             lightcolor=COLORS["surface"],
             darkcolor=COLORS["surface"],
@@ -1202,7 +2985,7 @@ class Nioh2ModernApp:
             "Modern.TNotebook.Tab",
             background=[("selected", COLORS["card_alt"]), ("active", "#1d2736")],
             foreground=[("selected", "#ffffff"), ("active", COLORS["text"])],
-            padding=[("selected", (20, 10)), ("!selected", (20, 10))],
+            padding=[("selected", (13, 10)), ("!selected", (13, 10))],
             expand=[("selected", (0, 0, 0, 0)), ("!selected", (0, 0, 0, 0))],
         )
 
@@ -1222,10 +3005,10 @@ class Nioh2ModernApp:
             background=COLORS["input"],
             fieldbackground=COLORS["input"],
             foreground=COLORS["text"],
-            rowheight=28,
+            rowheight=30,
             borderwidth=1,
             bordercolor=COLORS["border"],
-            font=("Segoe UI", 9),
+            font=("Segoe UI", 10),
         )
         style.configure(
             "Modern.Treeview.Heading",
@@ -1233,7 +3016,7 @@ class Nioh2ModernApp:
             foreground=COLORS["text"],
             font=("Segoe UI Semibold", 9),
             borderwidth=0,
-            padding=6,
+            padding=7,
         )
         style.map("Modern.Treeview", background=[("selected", COLORS["selection"])])
 
@@ -1251,19 +3034,46 @@ class Nioh2ModernApp:
 
         btn_box = ttk.Frame(header, style="Surface.TFrame")
         btn_box.pack(side="right")
+        self.header_dirty_var = tk.StringVar(value="")
+        self.header_dirty_pill = ttk.Label(btn_box, textvariable=self.header_dirty_var, style="OkPill.TLabel")
         ttk.Button(btn_box, text="Open Save...", style="Ghost.TButton", command=self._open_dialog).pack(side="left", padx=4)
         ttk.Button(btn_box, text="Save", style="Success.TButton", command=self._save_current).pack(side="left", padx=4)
         ttk.Button(btn_box, text="Save As...", style="Ghost.TButton", command=self._save_as).pack(side="left", padx=(4, 0))
 
         tk.Frame(self.root, height=1, bg=COLORS["border"]).pack(fill="x")
 
-    def _build_tabs(self) -> None:
-        self.notebook = ttk.Notebook(self.root, style="Modern.TNotebook")
-        self.notebook.pack(fill="both", expand=True)
+    def select_page(self, key: str) -> None:
+        frame = self._nav_pages.get(key)
+        if frame is None:
+            return
+        self._active_page = key
+        for k, f in self._nav_pages.items():
+            if k == key:
+                f.pack(fill="both", expand=True)
+            else:
+                f.pack_forget()
+        for k, btn in self._nav_buttons.items():
+            btn.configure(style="NavActive.TButton" if k == key else "Nav.TButton")
 
-        # 1. Storehouse Tab (highlighted first / primary addition)
+    def _build_tabs(self) -> None:
+        self.workspace_frame = ttk.Frame(self.root, style="Bg.TFrame")
+        self.workspace_frame.pack(fill="both", expand=True)
+
+        rail = ttk.Frame(self.workspace_frame, style="Surface.TFrame", padding=(10, 14), width=188)
+        rail.pack(side="left", fill="y")
+        rail.pack_propagate(False)
+        tk.Frame(self.workspace_frame, width=1, bg=COLORS["border"]).pack(side="left", fill="y")
+
+        self.content_area = ttk.Frame(self.workspace_frame, style="Bg.TFrame")
+        self.content_area.pack(side="left", fill="both", expand=True)
+
+        self._nav_pages: dict[str, ttk.Frame] = {}
+        self._nav_buttons: dict[str, ttk.Button] = {}
+        self._active_page = ""
+
+        # 1. Storehouse Items
         self.storehouse_tab = ItemTableTab(
-            self.notebook,
+            self.content_area,
             self,
             "Storehouse",
             STOREHOUSE_ITEM_START,
@@ -1271,11 +3081,44 @@ class Nioh2ModernApp:
             STOREHOUSE_ITEM_SLOTS,
             allow_add=True,
         )
-        self.notebook.add(self.storehouse_tab, text="Storehouse")
-
-        # 2. Carried Inventory Tab
+        # 2. Storehouse Gear (4000 x 136B)
+        self.storehouse_gear_tab = GearTab(
+            self.content_area,
+            self,
+            "Storehouse Gear",
+            allowed_types=[
+                "Weapon",
+                "Armor - Head Armor",
+                "Armor - Torso Armor",
+                "Armor - Arm Guards",
+                "Armor - Leg Guards",
+                "Armor - Foot Guards",
+                "Accessory",
+                "Soul Core",
+            ],
+            add_categories=[
+                "All Gear",
+                "Weapon",
+                "All Armor",
+                "Armor - Head Armor",
+                "Armor - Torso Armor",
+                "Armor - Arm Guards",
+                "Armor - Leg Guards",
+                "Armor - Foot Guards",
+                "Accessory",
+                "Soul Core",
+            ],
+            show_yokai_gauge=True,
+            show_fam=True,
+            show_category_col=True,
+            start_offset=STOREHOUSE_GEAR_START,
+            slot_size=STOREHOUSE_GEAR_SIZE,
+            slot_count=STOREHOUSE_GEAR_SLOTS,
+            backing_attr="storehouse_gear",
+        )
+        # 3. Carried Inventory
         self.inventory_tab = ItemTableTab(
-            self.notebook,
+            self.content_area,
             self,
             "Inventory",
             ITEM_START,
@@ -1283,22 +3126,111 @@ class Nioh2ModernApp:
             ITEM_SLOTS,
             allow_add=True,
         )
-        self.notebook.add(self.inventory_tab, text="Inventory")
-
-        # 3. Weapons Tab
-        self.weapons_tab = ttk.Frame(self.notebook, style="Bg.TFrame")
-        self.notebook.add(self.weapons_tab, text="Weapons")
-        self._build_weapons_tab()
-
-        # 4. Scrolls Tab
-        self.scrolls_tab = ttk.Frame(self.notebook, style="Bg.TFrame")
-        self.notebook.add(self.scrolls_tab, text="Scrolls")
+        # 4. Weapons
+        self.weapons_tab = GearTab(
+            self.content_area,
+            self,
+            "Weapons",
+            allowed_types=["Weapon"],
+            add_categories=["Weapon"],
+            show_yokai_gauge=True,
+            show_fam=True,
+            show_category_col=False,
+        )
+        # 5. Armor
+        self.armor_tab = GearTab(
+            self.content_area,
+            self,
+            "Armor",
+            allowed_types=[
+                "Armor - Head Armor",
+                "Armor - Torso Armor",
+                "Armor - Arm Guards",
+                "Armor - Leg Guards",
+                "Armor - Foot Guards",
+            ],
+            add_categories=[
+                "All Armor",
+                "Armor - Head Armor",
+                "Armor - Torso Armor",
+                "Armor - Arm Guards",
+                "Armor - Leg Guards",
+                "Armor - Foot Guards",
+            ],
+            show_yokai_gauge=False,
+            show_fam=True,
+            show_category_col=True,
+        )
+        # 6. Accessories
+        self.accessories_tab = GearTab(
+            self.content_area,
+            self,
+            "Accessories",
+            allowed_types=["Accessory"],
+            add_categories=["Accessory"],
+            show_yokai_gauge=False,
+            show_fam=False,
+            show_category_col=False,
+        )
+        # 7. Soul Cores (rarity does not apply to Soul Cores)
+        self.soul_cores_tab = GearTab(
+            self.content_area,
+            self,
+            "Soul Cores",
+            allowed_types=["Soul Core"],
+            add_categories=["Soul Core"],
+            show_yokai_gauge=False,
+            show_fam=False,
+            show_category_col=False,
+            show_rarity=False,
+        )
+        # 7. Scrolls
+        self.scrolls_tab = ttk.Frame(self.content_area, style="Bg.TFrame")
         self._build_scrolls_tab()
-
-        # 5. Character Stats Tab
-        self.stats_tab = ttk.Frame(self.notebook, style="Bg.TFrame")
-        self.notebook.add(self.stats_tab, text="Character Stats")
+        # 8. Character Stats
+        self.stats_tab = ttk.Frame(self.content_area, style="Bg.TFrame")
         self._build_stats_tab()
+        # 9. Skill Points
+        self.skills_tab = ttk.Frame(self.content_area, style="Bg.TFrame")
+        self._build_skills_tab()
+
+        nav_groups: list[tuple[str, list[tuple[str, str, ttk.Frame]]]] = [
+            ("ITEMS", [
+                ("inventory", "Inventory", self.inventory_tab),
+                ("storehouse", "Storehouse", self.storehouse_tab),
+            ]),
+            ("EQUIPMENT", [
+                ("weapons", "Weapons", self.weapons_tab),
+                ("armor", "Armor", self.armor_tab),
+                ("accessories", "Accessories", self.accessories_tab),
+                ("soul_cores", "Soul Cores", self.soul_cores_tab),
+                ("storehouse_gear", "Storehouse Gear", self.storehouse_gear_tab),
+            ]),
+            ("CHARACTER", [
+                ("stats", "Character Stats", self.stats_tab),
+                ("skills", "Skill Points", self.skills_tab),
+                ("scrolls", "Scrolls", self.scrolls_tab),
+            ]),
+        ]
+        for g_idx, (grp_title, items) in enumerate(nav_groups):
+            if g_idx > 0:
+                tk.Frame(rail, height=1, bg=COLORS["border"]).pack(fill="x", padx=4, pady=(10, 8))
+            ttk.Label(rail, text=grp_title, style="NavGroup.TLabel").pack(
+                anchor="w", padx=4, pady=(0, 4)
+            )
+            for key, label, frame in items:
+                self._nav_pages[key] = frame
+                btn = ttk.Button(
+                    rail,
+                    text=label,
+                    style="Nav.TButton",
+                    cursor="hand2",
+                    command=lambda k=key: self.select_page(k),
+                )
+                btn.pack(fill="x", padx=(6, 0), pady=2)
+                self._nav_buttons[key] = btn
+
+        self.select_page("inventory")
 
     def _build_statusbar(self) -> None:
         tk.Frame(self.root, height=1, bg=COLORS["border"]).pack(fill="x", side="bottom")
@@ -1319,210 +3251,105 @@ class Nioh2ModernApp:
         if self.doc.dirty:
             self.status_badge_var.set("● Unsaved changes  |")
             self.status_badge.configure(style="StatusDirty.TLabel")
+            self.header_dirty_var.set("● Unsaved Changes")
+            self.header_dirty_pill.configure(style="DirtyPill.TLabel")
+            if not self.header_dirty_pill.winfo_manager():
+                self.header_dirty_pill.pack(side="left", padx=(0, 8), before=self.header_dirty_pill.master.winfo_children()[1])
             self.root.title("* Nioh 2 Save Editor")
         else:
             self.status_badge_var.set("✓ Synced  |")
             self.status_badge.configure(style="StatusOk.TLabel")
+            if self.doc.data:
+                self.header_dirty_var.set("✓ Synced")
+                self.header_dirty_pill.configure(style="OkPill.TLabel")
+                if not self.header_dirty_pill.winfo_manager():
+                    self.header_dirty_pill.pack(side="left", padx=(0, 8), before=self.header_dirty_pill.master.winfo_children()[1])
+            else:
+                self.header_dirty_pill.pack_forget()
             self.root.title("Nioh 2 Save Editor")
         self.status_var.set(msg)
 
-    # -- Weapons Tab --------------------------------------------------------
-    def _build_weapons_tab(self) -> None:
-        bar = ttk.Frame(self.weapons_tab, style="Surface.TFrame", padding=(12, 10))
-        bar.pack(fill="x", padx=12, pady=(12, 8))
-
-        self.weapon_filter_var = tk.StringVar()
-        ttk.Label(bar, text="Search:", style="SurfaceMuted.TLabel").pack(side="left", padx=(0, 6))
-        self.weapon_search_entry = ttk.Entry(bar, textvariable=self.weapon_filter_var, width=32, style="Modern.TEntry")
-        self.weapon_search_entry.pack(side="left", padx=(0, 6))
-        self.weapon_search_entry.bind("<KeyRelease>", lambda _ev: self._refresh_weapons_tree())
-        ttk.Button(
-            bar,
-            text="Clear",
-            style="Ghost.TButton",
-            command=lambda: (self.weapon_filter_var.set(""), self._refresh_weapons_tree()),
-        ).pack(side="left")
-
-        body = ttk.Frame(self.weapons_tab, style="Bg.TFrame")
-        body.pack(fill="both", expand=True, padx=12, pady=(0, 12))
-        body.columnconfigure(0, weight=3)
-        body.columnconfigure(1, weight=2)
-        body.rowconfigure(0, weight=1)
-
-        left = ttk.Frame(body, style="Card.TFrame", padding=10)
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-        left.rowconfigure(0, weight=1)
-        left.columnconfigure(0, weight=1)
-
-        cols = ("slot", "id", "name", "level", "tier", "fam")
-        self.weapon_tree = ttk.Treeview(left, columns=cols, show="headings", style="Modern.Treeview")
-        self._weapon_sort_col = "slot"
-        self._weapon_sort_desc = False
-        for col, title, w in (
-            ("slot", "Slot", 55),
-            ("id", "ID", 70),
-            ("name", "Weapon Name", 240),
-            ("level", "Level", 65),
-            ("tier", "Tier", 55),
-            ("fam", "Familiarity", 90),
-        ):
-            self.weapon_tree.heading(col, text=title, command=lambda c=col: self._sort_weapons(c))
-            self.weapon_tree.column(col, width=w, anchor="w" if col == "name" else "center")
-        self.weapon_tree.tag_configure("even", background=COLORS["input"])
-        self.weapon_tree.tag_configure("odd", background=COLORS["row_alt"])
-        vsb = ttk.Scrollbar(left, orient="vertical", command=self.weapon_tree.yview)
-        self.weapon_tree.configure(yscrollcommand=vsb.set)
-        self.weapon_tree.grid(row=0, column=0, sticky="nsew")
-        vsb.grid(row=0, column=1, sticky="ns")
-        self.weapon_tree.bind("<<TreeviewSelect>>", self._on_weapon_select)
-
-        right_outer = ttk.Frame(body, style="Card.TFrame")
-        right_outer.grid(row=0, column=1, sticky="nsew")
-        right = self._make_scrollable_panel(right_outer)
-        ttk.Label(right, text="Weapon Editor", style="CardTitle.TLabel").pack(anchor="w", pady=(0, 8))
-
-        props = ttk.Frame(right, style="Card.TFrame")
-        props.pack(fill="x")
-        self.weapon_vars: dict[str, tk.StringVar] = {}
-        fields = [
-            ("item_id_1", "Item ID (Hex)"),
-            ("level", "Level"),
-            ("level_start", "Base Level"),
-            ("tier", "Tier"),
-            ("fam", "Familiarity"),
-            ("yokai_gauge", "Yokai Gauge"),
-            ("attempts", "Attempts"),
-        ]
-        for idx, (key, label) in enumerate(fields):
-            r, c = divmod(idx, 2)
-            ttk.Label(props, text=label, style="Field.TLabel").grid(row=r, column=c * 2, sticky="w", padx=(0, 6), pady=4)
-            var = tk.StringVar()
-            self.weapon_vars[key] = var
-            ttk.Entry(props, textvariable=var, width=12, style="Modern.TEntry").grid(row=r, column=c * 2 + 1, sticky="ew", padx=(0, 12), pady=4)
-
-        ttk.Label(right, text="Effects (7 slots)", style="CardTitle.TLabel").pack(anchor="w", pady=(12, 6))
-        eff_frame = ttk.Frame(right, style="Card.TFrame")
-        eff_frame.pack(fill="x")
-        self.weapon_eff_combos: list[SearchableCombo] = []
-        self.weapon_eff_mags: list[tk.StringVar] = []
-        for i in range(7):
-            ttk.Label(eff_frame, text=f"#{i+1}", style="Muted.TLabel").grid(row=i, column=0, padx=(0, 6), pady=3)
-            cb = SearchableCombo(eff_frame, self.doc.effect_dropdown, width=32)
-            cb.grid(row=i, column=1, sticky="ew", padx=(0, 6), pady=3)
-            mv = tk.StringVar()
-            ttk.Entry(eff_frame, textvariable=mv, width=9, style="Modern.TEntry").grid(row=i, column=2, pady=3)
-            self.weapon_eff_combos.append(cb)
-            self.weapon_eff_mags.append(mv)
-        eff_frame.columnconfigure(1, weight=1)
-
-        btns = ttk.Frame(right, style="Card.TFrame")
-        btns.pack(fill="x", pady=(14, 0))
-        ttk.Button(btns, text="Apply Weapon", style="Accent.TButton", command=self._apply_weapon).pack(side="left", padx=(0, 8))
-        ttk.Button(btns, text="Delete Weapon", style="Danger.TButton", command=self._delete_weapon).pack(side="left")
-
-    def _sort_weapons(self, col: str) -> None:
-        if self._weapon_sort_col == col:
-            self._weapon_sort_desc = not self._weapon_sort_desc
+    def refresh_gear_tabs(self, backing_attr: str = "weapons") -> None:
+        if backing_attr == "storehouse_gear":
+            self.storehouse_gear_tab.refresh_tree()
         else:
-            self._weapon_sort_col = col
-            self._weapon_sort_desc = False
-        self._refresh_weapons_tree()
+            self.weapons_tab.refresh_tree()
+            self.armor_tab.refresh_tree()
+            self.accessories_tab.refresh_tree()
+            self.soul_cores_tab.refresh_tree()
 
-    def _refresh_weapons_tree(self) -> None:
-        self.weapon_tree.delete(*self.weapon_tree.get_children())
-        q = self.weapon_filter_var.get().strip().lower()
-        rows: list[tuple[dict[str, Any], str, str]] = []
-        for w in self.weapons:
-            if not self.doc.is_known_item(w["item_id_1"]):
-                continue
-            hx, name, _ = self.doc.lookup_item(w["item_id_1"])
-            if q and q not in name.lower() and q not in hx.lower():
-                continue
-            rows.append((w, hx, name))
-
-        key_funcs = {
-            "slot": lambda x: x[0]["slot"],
-            "id": lambda x: x[1],
-            "name": lambda x: x[2].lower(),
-            "level": lambda x: x[0]["level"],
-            "tier": lambda x: x[0]["tier"],
-            "fam": lambda x: x[0]["fam"],
-        }
-        rows.sort(key=key_funcs.get(self._weapon_sort_col, key_funcs["slot"]), reverse=self._weapon_sort_desc)
-        for idx, (w, hx, name) in enumerate(rows):
-            tag = "even" if idx % 2 == 0 else "odd"
-            self.weapon_tree.insert(
-                "",
-                "end",
-                iid=str(w["slot"]),
-                values=(w["slot"], hx, name, w["level"], w["tier"], w["fam"]),
-                tags=(tag,),
-            )
-
-    def _on_weapon_select(self, _ev: tk.Event) -> None:
-        sel = self.weapon_tree.selection()
-        if not sel:
-            return
-        slot = int(sel[0])
-        self.selected_weapon_slot = slot
-        w = self.weapons[slot]
-        for k, var in self.weapon_vars.items():
-            if k == "item_id_1":
-                var.set(swap_endian_hex(f"{w[k]:04X}"))
-            else:
-                var.set(str(w[k]))
+    def _build_effect_rows(
+        self,
+        eff_frame: ttk.Frame,
+        combos_out: list[SearchableCombo],
+        mags_out: list[tk.StringVar],
+        lock_first: bool = False,
+        effect_scope: str | Any = "All Effects",
+    ) -> None:
+        init_scope = effect_scope() if callable(effect_scope) else effect_scope
+        scoped_effects = filter_effects_for_scope(self.doc.effect_dropdown, init_scope)
         for i in range(7):
-            eff = w["effects"][i]
-            if eff["id"] == 0xFFFFFFFF:
-                self.weapon_eff_combos[i].set("FFFFFFFF - Empty")
-            else:
-                hx = f"{eff['id']:08X}"[-4:]
-                match = next((x for x in self.doc.effect_dropdown if x.startswith(hx)), "")
-                self.weapon_eff_combos[i].set(match or f"{eff['id']:08X}")
-            self.weapon_eff_mags[i].set(str(eff["mag"]))
+            is_locked = lock_first and i == 0
+            ttk.Label(eff_frame, text=f"#{i+1}", style="Muted.TLabel").grid(row=i, column=0, padx=(0, 6), pady=3)
+            cb_var = tk.StringVar()
+            cb = SearchableCombo(
+                eff_frame,
+                scoped_effects,
+                textvariable=cb_var,
+                width=20,
+                state="disabled" if is_locked else "normal",
+            )
+            cb._cb_var = cb_var  # type: ignore[attr-defined]
+            cb.grid(row=i, column=1, sticky="ew", padx=(0, 4), pady=3)
+            btn = ttk.Button(
+                eff_frame,
+                text="Locked" if is_locked else "Search...",
+                style="Ghost.TButton",
+                state="disabled" if is_locked else "normal",
+                command=lambda idx=i, combo=cb, sc=effect_scope: EffectPickerModal(
+                    eff_frame,
+                    f"Slot #{idx + 1}",
+                    self.doc.effect_dropdown,
+                    lambda val, c=combo: c.set(val),
+                    default_scope=sc() if callable(sc) else sc,
+                ),
+            )
+            btn.grid(row=i, column=2, padx=(0, 6), pady=3)
+            mv = tk.StringVar()
+            ttk.Entry(
+                eff_frame,
+                textvariable=mv,
+                width=7,
+                style="Modern.TEntry",
+                state="readonly" if is_locked else "normal",
+            ).grid(row=i, column=3, padx=(0, 6), pady=3)
 
-    def _apply_weapon(self) -> None:
-        if self.selected_weapon_slot is None:
-            return
-        w = self.weapons[self.selected_weapon_slot]
-        updated = dict(w)
-        updated["effects"] = [dict(e) for e in w["effects"]]
-        try:
-            for k, var in self.weapon_vars.items():
-                if k == "item_id_1":
-                    updated[k] = int(swap_endian_hex(var.get()), 16)
-                else:
-                    updated[k] = int(var.get().strip())
-            for i in range(7):
-                chosen = self.weapon_eff_combos[i].get().strip()
-                hex_part = chosen.split(" - ", 1)[0].strip().upper()
-                if not hex_part or hex_part in ("FFFF", "FFFFFFFF"):
-                    updated["effects"][i]["id"] = 0xFFFFFFFF
-                else:
-                    updated["effects"][i]["id"] = int(hex_part, 16)
-                updated["effects"][i]["mag"] = int(self.weapon_eff_mags[i].get().strip() or "0")
-            # Validate all field bounds before mutating buffer
-            self.doc.write_weapon(updated)
-        except ValueError as exc:
-            messagebox.showerror("Invalid Input", f"Invalid weapon value: {exc}")
-            return
-        self.weapons[self.selected_weapon_slot] = updated
-        self._refresh_weapons_tree()
-        if str(updated["slot"]) in self.weapon_tree.get_children():
-            self.weapon_tree.selection_set(str(updated["slot"]))
-        self.update_status(f"Updated weapon slot {updated['slot']} (remember to Save).")
+            pv = tk.StringVar(value="")
+            if not is_locked:
+                def _refresh_preview(*_args: Any, c_var: tk.StringVar = cb_var, m_var: tk.StringVar = mv, p_var: tk.StringVar = pv) -> None:
+                    hex_part = c_var.get().split(" - ", 1)[0].strip().upper()
+                    if not hex_part or hex_part in ("FFFF", "FFFFFFFF"):
+                        p_var.set("")
+                        return
+                    info = self.doc.effects_by_id.get(hex_part[-4:])
+                    p_var.set(format_effect_preview(info, m_var.get()))
 
-    def _delete_weapon(self) -> None:
-        if self.selected_weapon_slot is None:
-            return
-        if not messagebox.askyesno("Confirm", f"Delete weapon slot {self.selected_weapon_slot}?"):
-            return
-        w = self.weapons[self.selected_weapon_slot]
-        w["item_id_1"] = 0
-        self.doc.write_weapon(w)
-        self.selected_weapon_slot = None
-        self._refresh_weapons_tree()
-        self.update_status("Deleted weapon (remember to Save).")
+                cb_var.trace_add("write", _refresh_preview)
+                mv.trace_add("write", _refresh_preview)
+
+            ttk.Label(eff_frame, textvariable=pv, style="Muted.TLabel", width=16, anchor="w").grid(
+                row=i, column=4, sticky="w", pady=3
+            )
+            combos_out.append(cb)
+            mags_out.append(mv)
+        ttk.Label(
+            eff_frame,
+            text="Tip: Pick an ID whose [Cap] matches your goal (e.g. [Cap: 10] vs [Cap: 50]). Imbue/some stats also scale with Level & Familiarity.",
+            style="Muted.TLabel",
+            wraplength=520,
+            justify="left",
+        ).grid(row=7, column=0, columnspan=5, sticky="w", pady=(6, 0))
+        eff_frame.columnconfigure(1, weight=1)
 
     # -- Scrolls Tab --------------------------------------------------------
     def _build_scrolls_tab(self) -> None:
@@ -1530,15 +3357,24 @@ class Nioh2ModernApp:
         bar.pack(fill="x", padx=12, pady=(12, 8))
         self.scroll_filter_var = tk.StringVar()
         ttk.Label(bar, text="Search:", style="SurfaceMuted.TLabel").pack(side="left", padx=(0, 6))
-        self.scroll_search_entry = ttk.Entry(bar, textvariable=self.scroll_filter_var, width=32, style="Modern.TEntry")
-        self.scroll_search_entry.pack(side="left", padx=(0, 6))
-        self.scroll_search_entry.bind("<KeyRelease>", lambda _ev: self._refresh_scrolls_tree())
+        self.scroll_search_entry = ttk.Entry(bar, textvariable=self.scroll_filter_var, width=28, style="Modern.TEntry")
+        self.scroll_search_entry.pack(side="left", padx=(0, 4))
+        self.scroll_search_entry.bind("<KeyRelease>", lambda e: schedule_debounce(self.scrolls_tab, "_search_job", self._refresh_scrolls_tree, e))
+        ttk.Button(
+            bar,
+            text="×",
+            style="Ghost.TButton",
+            width=2,
+            command=lambda: (self.scroll_filter_var.set(""), self._refresh_scrolls_tree()),
+        ).pack(side="left", padx=(0, 6))
         ttk.Button(
             bar,
             text="Clear",
             style="Ghost.TButton",
             command=lambda: (self.scroll_filter_var.set(""), self._refresh_scrolls_tree()),
-        ).pack(side="left")
+        ).pack(side="left", padx=(0, 12))
+        self.scroll_count_var = tk.StringVar(value=f"0 / {SCROLL_SLOTS} slots")
+        ttk.Label(bar, textvariable=self.scroll_count_var, style="Badge.TLabel").pack(side="left")
 
         body = ttk.Frame(self.scrolls_tab, style="Bg.TFrame")
         body.pack(fill="both", expand=True, padx=12, pady=(0, 12))
@@ -1560,6 +3396,8 @@ class Nioh2ModernApp:
             self.scroll_tree.column(col, width=w, anchor="w" if col == "name" else "center")
         self.scroll_tree.tag_configure("even", background=COLORS["input"])
         self.scroll_tree.tag_configure("odd", background=COLORS["row_alt"])
+        for r_idx, r_col in RARITY_COLORS.items():
+            self.scroll_tree.tag_configure(f"rarity_{r_idx}", foreground=r_col)
         vsb = ttk.Scrollbar(left, orient="vertical", command=self.scroll_tree.yview)
         self.scroll_tree.configure(yscrollcommand=vsb.set)
         self.scroll_tree.grid(row=0, column=0, sticky="nsew")
@@ -1593,15 +3431,17 @@ class Nioh2ModernApp:
         eff_frame.pack(fill="x")
         self.scroll_eff_combos: list[SearchableCombo] = []
         self.scroll_eff_mags: list[tk.StringVar] = []
+        self._build_effect_rows(eff_frame, self.scroll_eff_combos, self.scroll_eff_mags)
+
+        def _mark_scroll_pending(*_a: Any) -> None:
+            if not self._suspend_scroll_trace and self.selected_scroll_slot is not None:
+                self._pending_scroll_edit = True
+
+        for var in self.scroll_vars.values():
+            var.trace_add("write", _mark_scroll_pending)
         for i in range(7):
-            ttk.Label(eff_frame, text=f"#{i+1}", style="Muted.TLabel").grid(row=i, column=0, padx=(0, 6), pady=3)
-            cb = SearchableCombo(eff_frame, self.doc.effect_dropdown, width=32)
-            cb.grid(row=i, column=1, sticky="ew", padx=(0, 6), pady=3)
-            mv = tk.StringVar()
-            ttk.Entry(eff_frame, textvariable=mv, width=9, style="Modern.TEntry").grid(row=i, column=2, pady=3)
-            self.scroll_eff_combos.append(cb)
-            self.scroll_eff_mags.append(mv)
-        eff_frame.columnconfigure(1, weight=1)
+            self.scroll_eff_combos[i]._cb_var.trace_add("write", _mark_scroll_pending)
+            self.scroll_eff_mags[i].trace_add("write", _mark_scroll_pending)
 
         s_btns = ttk.Frame(right, style="Card.TFrame")
         s_btns.pack(fill="x", pady=(14, 0))
@@ -1640,37 +3480,48 @@ class Nioh2ModernApp:
             "level": lambda x: x[0]["level_1"],
         }
         rows.sort(key=key_funcs.get(self._scroll_sort_col, key_funcs["slot"]), reverse=self._scroll_sort_desc)
+        total_scrolls = sum(
+            1 for s in self.scrolls
+            if self.doc.is_known_item(s["item_id_1"]) and self.doc.lookup_item(s["item_id_1"])[2] == "Scrolls"
+        )
         for idx, (s, hx, name) in enumerate(rows):
             tag = "even" if idx % 2 == 0 else "odd"
+            r_tag = f"rarity_{max(0, min(5, int(s['tier'])))}"
             self.scroll_tree.insert(
                 "",
                 "end",
                 iid=str(s["slot"]),
                 values=(s["slot"], hx, name, s["tier"], s["level_1"]),
-                tags=(tag,),
+                tags=(tag, r_tag),
             )
+        self.scroll_count_var.set(f"{len(rows)} shown / {total_scrolls} items ({SCROLL_SLOTS} slots)")
 
     def _on_scroll_select(self, _ev: tk.Event) -> None:
         sel = self.scroll_tree.selection()
         if not sel:
             return
         slot = int(sel[0])
-        self.selected_scroll_slot = slot
-        s = self.scrolls[slot]
-        for k, var in self.scroll_vars.items():
-            if k == "item_id_1":
-                var.set(swap_endian_hex(f"{s[k]:04X}"))
-            else:
-                var.set(str(s[k]))
-        for i in range(7):
-            eff = s["effects"][i]
-            if eff["id"] == 0xFFFFFFFF:
-                self.scroll_eff_combos[i].set("FFFFFFFF - Empty")
-            else:
-                hx = f"{eff['id']:08X}"[-4:]
-                match = next((x for x in self.doc.effect_dropdown if x.startswith(hx)), "")
-                self.scroll_eff_combos[i].set(match or f"{eff['id']:08X}")
-            self.scroll_eff_mags[i].set(str(eff["mag"]))
+        self._suspend_scroll_trace = True
+        try:
+            self.selected_scroll_slot = slot
+            s = self.scrolls[slot]
+            for k, var in self.scroll_vars.items():
+                if k == "item_id_1":
+                    var.set(swap_endian_hex(f"{s[k]:04X}"))
+                else:
+                    var.set(str(s[k]))
+            for i in range(7):
+                eff = s["effects"][i]
+                if eff["id"] == 0xFFFFFFFF:
+                    self.scroll_eff_combos[i].set("FFFFFFFF - Empty")
+                else:
+                    hx = f"{eff['id']:08X}"[-4:]
+                    match = self.doc.effect_dropdown_by_id.get(hx, "")
+                    self.scroll_eff_combos[i].set(match or f"{eff['id']:08X}")
+                self.scroll_eff_mags[i].set(str(eff["mag"]))
+        finally:
+            self._pending_scroll_edit = False
+            self._suspend_scroll_trace = False
 
     def _apply_scroll(self) -> None:
         if self.selected_scroll_slot is None:
@@ -1678,20 +3529,42 @@ class Nioh2ModernApp:
         s = self.scrolls[self.selected_scroll_slot]
         updated = dict(s)
         updated["effects"] = [dict(e) for e in s["effects"]]
+        bounds = {
+            "item_id_1": 0xFFFF,
+            "level_1": 0xFFFF,
+            "level_2": 0xFFFF,
+            "tier": 0xFF,
+            "locked": 0xFF,
+            "attempts": 0xFF,
+        }
         try:
             for k, var in self.scroll_vars.items():
                 if k == "item_id_1":
-                    updated[k] = int(swap_endian_hex(var.get()), 16)
+                    val = int(swap_endian_hex(var.get()), 16)
+                    updated["item_id_1"] = val
+                    if val != s["item_id_1"]:
+                        updated["item_id_2"] = val
                 else:
-                    updated[k] = int(var.get().strip())
+                    val = int(var.get().strip())
+                    if val < 0 or val > bounds[k]:
+                        raise ValueError(f"{k} must be between 0 and {bounds[k]}")
+                    updated[k] = val
             for i in range(7):
                 chosen = self.scroll_eff_combos[i].get().strip()
                 hex_part = chosen.split(" - ", 1)[0].strip().upper()
                 if not hex_part or hex_part in ("FFFF", "FFFFFFFF"):
                     updated["effects"][i]["id"] = 0xFFFFFFFF
+                    updated["effects"][i]["mag"] = 0
                 else:
-                    updated["effects"][i]["id"] = int(hex_part, 16)
-                updated["effects"][i]["mag"] = int(self.scroll_eff_mags[i].get().strip() or "0")
+                    eid = int(hex_part, 16)
+                    if eid < 0 or eid > 0xFFFFFFFF:
+                        raise ValueError(f"Effect #{i+1} ID out of range")
+                    mag = int(self.scroll_eff_mags[i].get().strip() or "0")
+                    if mag < 0 or mag > 0xFFFFFFFF:
+                        raise ValueError(f"Effect #{i+1} magnitude must be 0..{0xFFFFFFFF}")
+                    updated["effects"][i]["id"] = eid
+                    updated["effects"][i]["mag"] = mag
+            validate_no_duplicate_effects(self.doc.effects_by_id, updated["effects"], start_idx=0)
             self.doc.write_scroll(updated)
         except ValueError as exc:
             messagebox.showerror("Invalid Input", f"Invalid scroll value: {exc}")
@@ -1700,6 +3573,7 @@ class Nioh2ModernApp:
         self._refresh_scrolls_tree()
         if str(updated["slot"]) in self.scroll_tree.get_children():
             self.scroll_tree.selection_set(str(updated["slot"]))
+        self._pending_scroll_edit = False
         self.update_status(f"Updated scroll slot {updated['slot']} (remember to Save).")
 
     def _delete_scroll(self) -> None:
@@ -1707,14 +3581,23 @@ class Nioh2ModernApp:
             return
         if not messagebox.askyesno("Confirm", f"Delete scroll slot {self.selected_scroll_slot}?"):
             return
-        s = self.scrolls[self.selected_scroll_slot]
-        s["item_id_1"] = 0
-        self.doc.write_scroll(s)
-        self.selected_scroll_slot = None
-        for var in self.scroll_vars.values():
-            var.set("")
+        slot = self.selected_scroll_slot
+        self.doc.clear_scroll_slot(slot)
+        self.scrolls[slot]["item_id_1"] = 0xFFFF
+        self.scrolls[slot]["item_id_2"] = 0
+        self._suspend_scroll_trace = True
+        try:
+            self.selected_scroll_slot = None
+            for var in self.scroll_vars.values():
+                var.set("")
+            for cb, mv in zip(self.scroll_eff_combos, self.scroll_eff_mags):
+                cb.set("")
+                mv.set("")
+        finally:
+            self._pending_scroll_edit = False
+            self._suspend_scroll_trace = False
         self._refresh_scrolls_tree()
-        self.update_status("Deleted scroll (remember to Save).")
+        self.update_status("Deleted scroll cleanly (remember to Save).")
 
     # -- Character Stats Tab ------------------------------------------------
     def _build_stats_tab(self) -> None:
@@ -1746,6 +3629,13 @@ class Nioh2ModernApp:
                 ttk.Entry(grid, textvariable=var, style="Modern.TEntry").grid(row=row_idx, column=1, sticky="ew", pady=5)
                 row_idx += 1
 
+        def _mark_stats_pending(*_a: Any) -> None:
+            if not self._suspend_stats_trace and self.doc.data:
+                self._pending_stats_edit = True
+
+        for sv in self.stat_vars.values():
+            sv.trace_add("write", _mark_stats_pending)
+
         btn_bar = ttk.Frame(wrapper, style="Bg.TFrame")
         btn_bar.pack(fill="x", pady=(12, 0))
         ttk.Button(btn_bar, text="Reload Stats", style="Ghost.TButton", command=self._refresh_stats).pack(side="left", padx=(0, 8))
@@ -1754,8 +3644,13 @@ class Nioh2ModernApp:
     def _refresh_stats(self) -> None:
         if not self.doc.data:
             return
-        for name, off, sz, _ in STAT_OFFSETS:
-            self.stat_vars[name].set(str(read_le(self.doc.data, off, sz)))
+        self._suspend_stats_trace = True
+        try:
+            for name, off, sz, _ in STAT_OFFSETS:
+                self.stat_vars[name].set(str(read_le(self.doc.data, off, sz)))
+        finally:
+            self._pending_stats_edit = False
+            self._suspend_stats_trace = False
 
     def _apply_stats(self) -> None:
         if not self.doc.data:
@@ -1775,7 +3670,206 @@ class Nioh2ModernApp:
         for off, val, sz in pending:
             write_le(self.doc.data, off, val, sz)
         self.doc.dirty = True
+        self._pending_stats_edit = False
+        self._refresh_skills()
         self.update_status("Updated Character Stats (remember to Save).")
+
+    # -- Skill Points Tab ---------------------------------------------------
+    def _build_skills_tab(self) -> None:
+        outer = ttk.Frame(self.skills_tab, style="Bg.TFrame")
+        outer.pack(fill="both", expand=True)
+        outer.rowconfigure(0, weight=1)
+        outer.columnconfigure(0, weight=1)
+
+        scroll_host = ttk.Frame(outer, style="Bg.TFrame")
+        scroll_host.grid(row=0, column=0, sticky="nsew")
+        canvas = tk.Canvas(scroll_host, bg=COLORS["bg"], highlightthickness=0, bd=0)
+        vsb = ttk.Scrollbar(scroll_host, orient="vertical", command=canvas.yview)
+        wrapper = ttk.Frame(canvas, style="Bg.TFrame", padding=16)
+        win_id = canvas.create_window((0, 0), window=wrapper, anchor="nw")
+        canvas.configure(yscrollcommand=vsb.set)
+        wrapper.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win_id, width=e.width))
+        canvas.grid(row=0, column=0, sticky="nsew")
+        vsb.grid(row=0, column=1, sticky="ns")
+        scroll_host.rowconfigure(0, weight=1)
+        scroll_host.columnconfigure(0, weight=1)
+
+        body = ttk.Frame(wrapper, style="Bg.TFrame")
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=1)
+        body.columnconfigure(1, weight=1)
+        body.rowconfigure(0, weight=1)
+
+        # name -> {"pts", "bonus", "prof", "lvl", "cap"}
+        self.skill_vars: dict[str, dict[str, tk.StringVar]] = {}
+        self.skill_add_var = tk.StringVar(value="10")
+
+        for col_idx, (grp_name, card_title) in enumerate(
+            [
+                ("Weapons", "Weapon Skill Points & Proficiencies"),
+                ("Core Trees", "Samurai, Ninjutsu, Onmyo & Shiftling"),
+            ]
+        ):
+            card = ttk.Frame(body, style="Card.TFrame", padding=16)
+            card.grid(row=0, column=col_idx, sticky="nsew", padx=(0 if col_idx == 0 else 8, 8 if col_idx == 0 else 0))
+            ttk.Label(card, text=card_title, style="CardTitle.TLabel").pack(anchor="w", pady=(0, 10))
+
+            grid = ttk.Frame(card, style="Card.TFrame")
+            grid.pack(fill="x")
+            headers = ("Tree", "Skill Pts", "Bonus", "Proficiency", "Prof Lv", "Cap")
+            for c, title in enumerate(headers):
+                ttk.Label(grid, text=title, style="Muted.TLabel").grid(
+                    row=0, column=c, sticky="w" if c == 0 else "ew", padx=(0, 6), pady=(0, 6)
+                )
+            for c in range(1, 6):
+                grid.columnconfigure(c, weight=1)
+
+            row_idx = 1
+            for name, _pts_off, prof_off, grp in SKILL_TREE_TABLE:
+                if grp != grp_name:
+                    continue
+                ttk.Label(grid, text=name, style="Field.TLabel").grid(row=row_idx, column=0, sticky="w", padx=(0, 8), pady=3)
+                entry_vars: dict[str, tk.StringVar] = {
+                    "pts": tk.StringVar(),
+                    "bonus": tk.StringVar(),
+                }
+                ttk.Entry(grid, textvariable=entry_vars["pts"], width=7, style="Modern.TEntry").grid(
+                    row=row_idx, column=1, sticky="ew", padx=(0, 6), pady=3
+                )
+                ttk.Entry(grid, textvariable=entry_vars["bonus"], width=6, style="Modern.TEntry").grid(
+                    row=row_idx, column=2, sticky="ew", padx=(0, 6), pady=3
+                )
+                if prof_off is not None:
+                    entry_vars["prof"] = tk.StringVar()
+                    entry_vars["lvl"] = tk.StringVar()
+                    entry_vars["cap"] = tk.StringVar()
+                    ttk.Entry(grid, textvariable=entry_vars["prof"], width=10, style="Modern.TEntry").grid(
+                        row=row_idx, column=3, sticky="ew", padx=(0, 6), pady=3
+                    )
+                    ttk.Entry(grid, textvariable=entry_vars["lvl"], width=5, style="Modern.TEntry").grid(
+                        row=row_idx, column=4, sticky="ew", padx=(0, 6), pady=3
+                    )
+                    ttk.Entry(grid, textvariable=entry_vars["cap"], width=5, style="Modern.TEntry").grid(
+                        row=row_idx, column=5, sticky="ew", pady=3
+                    )
+                else:
+                    ttk.Label(grid, text="—", style="Muted.TLabel").grid(row=row_idx, column=3, columnspan=3)
+                self.skill_vars[name] = entry_vars
+                row_idx += 1
+
+            if grp_name == "Core Trees":
+                ttk.Label(
+                    card,
+                    text=(
+                        "Skill Pts (+0) and Bonus (+4) verified by diffing APP.BIN vs maxed.BIN.\n"
+                        "Spent points (+8) are preserved automatically. Splitstaff & Fists require DLC1/DLC2."
+                    ),
+                    style="Muted.TLabel",
+                    wraplength=460,
+                ).pack(anchor="w", pady=(14, 0))
+
+        # Action Bar
+        btn_bar = ttk.Frame(wrapper, style="Bg.TFrame")
+        btn_bar.pack(fill="x", pady=(12, 0))
+        ttk.Label(btn_bar, text="Add amount:", style="Field.TLabel").pack(side="left", padx=(0, 6))
+        ttk.Entry(btn_bar, textvariable=self.skill_add_var, width=7, style="Modern.TEntry").pack(side="left", padx=(0, 8))
+        ttk.Button(btn_bar, text="+N All Skill Pts", style="Ghost.TButton", command=self._add_all_skill_points).pack(side="left", padx=(0, 6))
+        ttk.Button(btn_bar, text="Max Skill Pts (9999)", style="Ghost.TButton", command=self._max_all_skill_points).pack(side="left", padx=(0, 6))
+        ttk.Button(btn_bar, text="Max Prof (999,999)", style="Ghost.TButton", command=self._max_all_proficiencies).pack(side="left", padx=(0, 12))
+        ttk.Button(btn_bar, text="Reload", style="Ghost.TButton", command=self._refresh_skills).pack(side="left", padx=(0, 6))
+        ttk.Button(btn_bar, text="Apply Skill Points", style="Accent.TButton", command=self._apply_skills).pack(side="left")
+
+    def _refresh_skills(self) -> None:
+        if not self.doc.data:
+            return
+        for name, pts_off, prof_off, _grp in SKILL_TREE_TABLE:
+            v = self.skill_vars[name]
+            v["pts"].set(str(read_le(self.doc.data, pts_off, 4)))
+            v["bonus"].set(str(read_le(self.doc.data, pts_off + 4, 4)))
+            if prof_off is not None:
+                v["prof"].set(str(read_le(self.doc.data, prof_off, 4)))
+                v["lvl"].set(str(read_le(self.doc.data, prof_off + 4, 4)))
+                v["cap"].set(str(read_le(self.doc.data, prof_off + 8, 4)))
+        self._pending_skills_edit = False
+
+    def _get_add_delta(self) -> int | None:
+        try:
+            return int(self.skill_add_var.get().strip())
+        except ValueError:
+            messagebox.showerror("Invalid Input", "Enter a whole number for Add amount.")
+            return None
+
+    def _add_all_skill_points(self) -> None:
+        if not self.doc.data:
+            messagebox.showwarning("No Save Loaded", "Open a save file first.")
+            return
+        delta = self._get_add_delta()
+        if delta is None:
+            return
+        for name, _pts_off, _prof_off, _grp in SKILL_TREE_TABLE:
+            var = self.skill_vars[name]["pts"]
+            try:
+                cur = int(var.get().strip() or "0")
+            except ValueError:
+                cur = 0
+            var.set(str(max(0, min(0xFFFFFFFF, cur + delta))))
+        self._pending_skills_edit = True
+        self.update_status(f"Added {delta:+d} to all Skill Pts fields (click Apply Skill Points to commit).")
+
+    def _max_all_skill_points(self) -> None:
+        if not self.doc.data:
+            messagebox.showwarning("No Save Loaded", "Open a save file first.")
+            return
+        for name, _pts_off, _prof_off, _grp in SKILL_TREE_TABLE:
+            self.skill_vars[name]["pts"].set("9999")
+        self._pending_skills_edit = True
+        self.update_status("Set all Skill Pts fields to 9999 (click Apply Skill Points to commit).")
+
+    def _max_all_proficiencies(self) -> None:
+        if not self.doc.data:
+            messagebox.showwarning("No Save Loaded", "Open a save file first.")
+            return
+        for name, _pts_off, prof_off, _grp in SKILL_TREE_TABLE:
+            if prof_off is not None:
+                self.skill_vars[name]["prof"].set("999999")
+        self._pending_skills_edit = True
+        self.update_status("Set all proficiency fields to 999999 (click Apply Skill Points to commit).")
+
+    def _apply_skills(self) -> None:
+        if not self.doc.data:
+            messagebox.showwarning("No Save Loaded", "Open a save file first.")
+            return
+        pending: list[tuple[int, int]] = []
+        try:
+            for name, pts_off, prof_off, _grp in SKILL_TREE_TABLE:
+                v = self.skill_vars[name]
+                fields: list[tuple[str, int, tk.StringVar]] = [
+                    ("Skill Pts", pts_off, v["pts"]),
+                    ("Bonus", pts_off + 4, v["bonus"]),
+                ]
+                if prof_off is not None:
+                    fields.extend(
+                        [
+                            ("Proficiency", prof_off, v["prof"]),
+                            ("Prof Lv", prof_off + 4, v["lvl"]),
+                            ("Cap", prof_off + 8, v["cap"]),
+                        ]
+                    )
+                for sub_label, sub_off, var in fields:
+                    val = int(var.get().strip())
+                    if val < 0 or val > 0xFFFFFFFF:
+                        raise ValueError(f"{name} {sub_label} must be between 0 and {0xFFFFFFFF}")
+                    pending.append((sub_off, val))
+        except ValueError as exc:
+            messagebox.showerror("Invalid Input", f"Invalid skill value: {exc}")
+            return
+        for off, val in pending:
+            write_le(self.doc.data, off, val, 4)
+        self.doc.dirty = True
+        self._pending_skills_edit = False
+        self._refresh_stats()
+        self.update_status("Updated Skill Points & Proficiencies (remember to Save).")
 
     # -- File Operations ----------------------------------------------------
     def _open_dialog(self) -> None:
@@ -1802,15 +3896,8 @@ class Nioh2ModernApp:
         enc_state = "Plaintext" if self.doc.already_decrypted else "Encrypted"
         self.file_label_var.set(f"{self.doc.mode} ({enc_state})  •  {path}")
 
-        self.selected_weapon_slot = None
         self.selected_scroll_slot = None
-        self.weapon_filter_var.set("")
         self.scroll_filter_var.set("")
-        for var in self.weapon_vars.values():
-            var.set("")
-        for cb, mv in zip(self.weapon_eff_combos, self.weapon_eff_mags):
-            cb.set("")
-            mv.set("")
         for var in self.scroll_vars.values():
             var.set("")
         for cb, mv in zip(self.scroll_eff_combos, self.scroll_eff_mags):
@@ -1818,17 +3905,27 @@ class Nioh2ModernApp:
             mv.set("")
 
         self.storehouse_tab.reload()
+        self.storehouse_gear = self.doc.parse_gear_table(
+            STOREHOUSE_GEAR_START, STOREHOUSE_GEAR_SIZE, STOREHOUSE_GEAR_SLOTS
+        )
+        self.storehouse_gear_tab.reload()
         self.inventory_tab.reload()
         self.weapons = self.doc.parse_weapons()
-        self._refresh_weapons_tree()
+        self.weapons_tab.reload()
+        self.armor_tab.reload()
+        self.accessories_tab.reload()
+        self.soul_cores_tab.reload()
         self.scrolls = self.doc.parse_scrolls()
         self._refresh_scrolls_tree()
         self._refresh_stats()
+        self._refresh_skills()
         self.update_status(f"Loaded {path.name} successfully.")
 
     def _save_current(self) -> None:
         if not self.doc.data:
             messagebox.showwarning("No Save Loaded", "Open a save file first.")
+            return
+        if not self._check_pending_edits_before_save():
             return
         try:
             saved = self.doc.save(make_backup=True)
@@ -1840,6 +3937,8 @@ class Nioh2ModernApp:
     def _save_as(self) -> None:
         if not self.doc.data:
             messagebox.showwarning("No Save Loaded", "Open a save file first.")
+            return
+        if not self._check_pending_edits_before_save():
             return
         path_str = filedialog.asksaveasfilename(
             title="Save Nioh 2 File As",
