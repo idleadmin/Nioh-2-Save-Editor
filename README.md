@@ -26,7 +26,7 @@ A modern, self-contained Python/Tkinter save editor for **Nioh 2** supporting **
 | **PS4 / PS5** | `APP.BIN` | Plaintext `APP.BIN` (starts with `00 00 00 00`), or container-decrypted `APP.BIN` from PS4/PS5 (e.g., via Save Wizard, Apollo Save Tool, or PS5 save decryption tools) when `ps4.exe` is placed at `assets/ps4/ps4.exe`. |
 | **PC** | Decrypted `SAVEDATA.BIN` / `decr_SAVEDATA.BIN` | Plaintext PC save (`00 00 00 00` at offset `0x148` / `328`). |
 
-> **Note on Encrypted Saves & `ps4.exe`**: PlayStation `APP.BIN` saves use both console/PFS container encryption and Nioh 2's own game-level encryption. If your `APP.BIN` has been extracted from a decrypted PS4 or PS5 save container but still has Nioh 2's game-level encryption (it does not start with `00 00 00 00`), place `ps4.exe` from the upstream **[alfizari/Nioh-2-Save-Editor](https://github.com/alfizari/Nioh-2-Save-Editor)** repository at `assets/ps4/ps4.exe`. The editor will automatically decrypt `APP.BIN` on load and re-encrypt it on save. Otherwise, decrypt the save with your platform's Nioh 2 save decryptor before opening it here (and re-encrypt/re-sign it afterward before transferring back to your console or game).
+> **Note on Encrypted Saves & `ps4.exe`**: PlayStation `APP.BIN` saves use both console/PFS container encryption and Nioh 2's own game-level encryption. If your `APP.BIN` has been extracted from a decrypted PS4 or PS5 save container but still has Nioh 2's game-level encryption (it does not start with `00 00 00 00`), the included `assets/ps4/ps4.exe` helper (from **[alfizari/Nioh-2-Save-Editor](https://github.com/alfizari/Nioh-2-Save-Editor)**) will automatically decrypt `APP.BIN` on load and re-encrypt it on save. Otherwise, decrypt the save with your platform's Nioh 2 save decryptor before opening it here (and re-encrypt/re-sign it afterward before transferring back to your console or game).
 
 ---
 
@@ -98,5 +98,5 @@ All offsets below are in PC (`SAVEDATA.BIN`) space. Decrypted PS4 `APP.BIN` file
 
 ## Credits
 
-- **[alfizari/Nioh-2-Save-Editor: Save editor for PC and PS4](https://github.com/alfizari/Nioh-2-Save-Editor)** — Original save editor from which logic was adapted, and upstream source of the optional `ps4.exe` game-level decryptor/re-encryptor binary (`assets/ps4/ps4.exe`, not bundled in this repository).
+- **[alfizari/Nioh-2-Save-Editor: Save editor for PC and PS4](https://github.com/alfizari/Nioh-2-Save-Editor)** — Original save editor from which logic was adapted, and upstream source of the `ps4.exe` game-level decryptor/re-encryptor binary (`assets/ps4/ps4.exe`).
 - **[Nioh 2 Item List Google Sheet](https://docs.google.com/spreadsheets/d/1FWRe5tWXELL5C5rgvbfOC3sabHFFQ7Fy_q1jic_QEX4/edit?gid=70779755#gid=70779755)** — Reference for the item and special effect ID sheet.
